@@ -265,6 +265,7 @@ dependencies = [
  "ide-lsp",
  "ide-syntax",
  "ide-term",
+ "image",
  "jiff",
  "lsp-types",
  "notify-rust",

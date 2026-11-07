@@ -98,8 +98,31 @@ fn options(config: &ide_core::Config) -> eframe::NativeOptions {
                 env!("CARGO_PKG_VERSION"),
                 env!("ANDY_IDE_COMMIT")
             ))
-            .with_maximized(config.window_maximized),
+            .with_maximized(config.window_maximized)
+            // The icon of the window is the icon of the application: a task bar, a window list and
+            // an alt-tab switcher show whatever the window carries, and a program with no icon of
+            // its own is a grey square in all three. The file is the same one the packaging turns
+            // into `.ico` and `.icns`, so there is one picture of this program everywhere.
+            .with_icon(load_icon()),
         ..Default::default()
+    }
+}
+
+/// The window's icon, read from the PNG the packaging starts from.
+///
+/// It is baked into the binary rather than looked for beside it: an installed program has no
+/// `assets/` directory next to it, and an icon that is missing at run time is a grey square —
+/// silently, which is the one way this can go wrong without anyone noticing.
+fn load_icon() -> egui::IconData {
+    let bytes = include_bytes!("../../../assets/andy-ide.png");
+    let image = image::load_from_memory(bytes)
+        .expect("the application icon in assets/ is a PNG this build can read")
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+    egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
     }
 }
 
@@ -202,6 +225,29 @@ fn main() -> eframe::Result<()> {
 mod tests {
     use super::{Args, options};
     use std::path::PathBuf;
+
+    #[test]
+    fn the_window_carries_the_application_icon() {
+        // A window with no icon of its own is a grey square in the task bar, and nothing says so:
+        // the picture is what the task bar draws, not something this program can look at.
+        let icon = super::load_icon();
+        assert_eq!(
+            (icon.width, icon.height),
+            (512, 512),
+            "the icon is not the 512 square of assets/andy-ide.png"
+        );
+        assert_eq!(
+            icon.rgba.len(),
+            512 * 512 * 4,
+            "the icon's pixels and its size disagree"
+        );
+        // And it is a picture rather than a transparent square: the middle of the mark is drawn.
+        let middle = (256 * 512 + 256) * 4;
+        assert!(
+            icon.rgba[middle + 3] > 0,
+            "the middle of the icon is transparent"
+        );
+    }
 
     #[test]
     fn the_window_opens_the_way_it_was_left() {

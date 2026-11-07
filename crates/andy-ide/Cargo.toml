@@ -33,6 +33,9 @@ jiff = "0.2.38"
 # The desk's own notifications: the session's service on Linux (a pure Rust D-Bus client), and
 # nothing of its own to install on macOS and Windows.
 notify-rust = "4.18"
+# The window's icon is a PNG in `assets/`, read at compile time; only the PNG reader is wanted,
+# because the icons of the release (`.ico`, `.icns`) are made for the packaging, not for us.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 egui_kittest = "0.36"
