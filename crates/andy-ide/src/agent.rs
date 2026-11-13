@@ -992,6 +992,15 @@ impl AgentState {
             return;
         }
         self.status = "stopping…".to_owned();
+        // The end of the turn is the agent's word, but what was asked for is this panel's, and a
+        // person who stopped an answer used to see the words stop and nothing said about it: in a
+        // long turn a command it had started goes on being the only thing on screen. The line goes
+        // in the conversation, where the answer it ended is, and says both halves of what the
+        // request does — the turn is cancelled and the command the turn was running with it. It
+        // is the panel's own account, not a message: nothing of it reaches the agent (`Line::Note`).
+        self.transcript.push(Line::Note(
+            "answer stopped, and the command it was running".to_owned(),
+        ));
     }
 
     /// Stops the answer in flight, whichever side began it, and says so when there is none.

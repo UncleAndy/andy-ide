@@ -8403,6 +8403,16 @@ mod the_agent_panel {
             "the panel does not say the turn was stopped: {:?}",
             gui.app().state.agent.status
         );
+        // And the conversation says it too: the status line is a word in the corner, and the answer
+        // it ended is where a person looks afterwards.
+        assert!(
+            gui.app().state.agent.transcript.iter().any(|line| matches!(
+                line,
+                Line::Note(text) if text.contains("answer stopped")
+            )),
+            "the stopped answer left no line in the conversation: {:?}",
+            gui.app().state.agent.transcript
+        );
         gui.app_mut().state.agent.stop();
     }
 
@@ -8447,6 +8457,16 @@ mod the_agent_panel {
             gui.app().state.agent.status.contains("cancelled"),
             "the panel does not say the turn was stopped: {:?}",
             gui.app().state.agent.status
+        );
+        // And the conversation says it too: the status line is a word in the corner, and the answer
+        // it ended is where a person looks afterwards.
+        assert!(
+            gui.app().state.agent.transcript.iter().any(|line| matches!(
+                line,
+                Line::Note(text) if text.contains("answer stopped")
+            )),
+            "the stopped answer left no line in the conversation: {:?}",
+            gui.app().state.agent.transcript
         );
         // The command is not a message: nothing called `/stop` was said to the agent.
         assert!(
