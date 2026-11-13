@@ -8407,6 +8407,97 @@ mod the_agent_panel {
     }
 
     #[test]
+    fn typing_stop_ends_the_answer_and_not_the_agent() {
+        // The same door as the foot's button, taken from the keyboard: `/stop` is the panel's own
+        // word, so it ends the turn in flight and never reaches the agent as a prompt.
+        let Some(mut gui) = with_agent() else {
+            println!("the stand-in agent is not built: the check was skipped");
+            return;
+        };
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+        gui.settle();
+        gui.harness.get_by_label("Start").click();
+        wait(&mut gui, "the agent starting", |gui| {
+            gui.app().state.agent.status.starts_with("ready")
+        });
+
+        // The stand-in thinks for five seconds on this word: a turn with time to be stopped.
+        gui.app_mut().state.agent.input = "slow".to_owned();
+        gui.app_mut().state.agent.send();
+        wait(&mut gui, "the answer being written", |gui| {
+            gui.app().state.agent.busy
+        });
+
+        gui.app_mut().state.agent.input = "/stop".to_owned();
+        gui.app_mut().state.agent.send();
+        assert!(
+            gui.app().state.agent.input.is_empty(),
+            "the command stayed in the field: {:?}",
+            gui.app().state.agent.input
+        );
+        wait(&mut gui, "the answer stopping", |gui| {
+            !gui.app().state.agent.busy
+        });
+        assert!(
+            gui.app().state.agent.running(),
+            "stopping the answer stopped the agent as well"
+        );
+        assert!(
+            gui.app().state.agent.status.contains("cancelled"),
+            "the panel does not say the turn was stopped: {:?}",
+            gui.app().state.agent.status
+        );
+        // The command is not a message: nothing called `/stop` was said to the agent.
+        assert!(
+            !gui.app()
+                .state
+                .agent
+                .transcript
+                .iter()
+                .any(|line| matches!(line, Line::You(text) if text.contains("/stop"))),
+            "the command was sent to the agent as a prompt"
+        );
+        gui.app_mut().state.agent.stop();
+    }
+
+    #[test]
+    fn stop_says_so_when_there_is_nothing_to_stop() {
+        // An idle panel is not sent a word an agent may not know, and the command leaves no trace
+        // in the conversation.
+        let Some(mut gui) = with_agent() else {
+            println!("the stand-in agent is not built: the check was skipped");
+            return;
+        };
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+        gui.settle();
+        gui.harness.get_by_label("Start").click();
+        wait(&mut gui, "the agent starting", |gui| {
+            gui.app().state.agent.status.starts_with("ready")
+        });
+
+        let said = gui.app().state.agent.transcript.len();
+        gui.app_mut().state.agent.input = "/stop".to_owned();
+        gui.app_mut().state.agent.send();
+        assert_eq!(
+            gui.app().state.agent.status,
+            "no answer to stop",
+            "an idle panel answered a command with something else"
+        );
+        assert_eq!(
+            gui.app().state.agent.transcript.len(),
+            said,
+            "the command was written into the conversation"
+        );
+        assert!(
+            !gui.app().state.agent.busy,
+            "a command that stopped nothing started a turn"
+        );
+        gui.app_mut().state.agent.stop();
+    }
+
+    #[test]
     fn a_restored_session_that_is_still_working_offers_to_stop_it() {
         // The agent a person stopped may have been in the middle of a turn: the session
         // comes back writing, and nothing will announce the end of a turn this panel never

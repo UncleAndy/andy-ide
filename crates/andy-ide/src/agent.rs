@@ -293,6 +293,15 @@ struct Worker {
     replies: Receiver<Reply>,
 }
 
+/// Whether what was typed is the panel's own `/stop`.
+///
+/// The panel answers to one word of its own, and it is written the way a person writes it: any
+/// case, and nothing after it. Everything else — including `/stop foo` — is a message, because a
+/// command that silently ignored its arguments would be a command that lied about what it did.
+fn is_stop_command(text: &str) -> bool {
+    text.eq_ignore_ascii_case("/stop")
+}
+
 /// The agent conversation shown in the panel.
 pub struct AgentState {
     /// The agents `agents.toml` lists.
@@ -922,6 +931,15 @@ impl AgentState {
         if text.is_empty() {
             return;
         }
+        // The panel's own word, before anything else: `/stop` ends the answer in flight (ACP
+        // `session/cancel`) and never reaches the agent as a prompt. It stands ahead of the queue
+        // and of the compaction guard on purpose — those two states are exactly the ones a person
+        // wants out of, and a command that queued itself behind them would stop nothing.
+        if is_stop_command(&text) {
+            self.input.clear();
+            self.stop_answer();
+            return;
+        }
         if self.compaction_in_progress() {
             // The agent is rewriting the conversation in front of it. The words stay where they were
             // typed: refused now is not refused for good, and a queue would hand them to an agent
@@ -974,6 +992,24 @@ impl AgentState {
             return;
         }
         self.status = "stopping…".to_owned();
+    }
+
+    /// Stops the answer in flight, whichever side began it, and says so when there is none.
+    ///
+    /// This is what the typed `/stop` does; the foot's `Cancel` goes straight to
+    /// [`AgentState::cancel`]. The two differ only in what an idle panel answers: a command asked
+    /// for when nothing is being written says there is nothing to stop, instead of sending an
+    /// agent a word it may not know.
+    fn stop_answer(&mut self) {
+        if self.worker.is_none() {
+            self.status = "start the agent first".to_owned();
+            return;
+        }
+        if !self.working() {
+            self.status = "no answer to stop".to_owned();
+            return;
+        }
+        self.cancel();
     }
 
     /// The agent said something: a turn is running, whether or not this panel started it.

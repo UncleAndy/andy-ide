@@ -1552,10 +1552,12 @@ fn input(ui: &mut Ui, state: &mut AppState) {
     const ROWS_SHOWN: usize = 8;
 
     let busy = !state.agent.running();
-    // A compaction holds the field as well as a turn does: the agent is rewriting the conversation
-    // in front of it, and a message typed into that rewrite is a message nobody answers. The field the
-    // person was writing in keeps its words — it is held, not cleared.
-    let held = busy || state.agent.compaction_in_progress();
+    // A compaction refuses the SEND, not the typing: `AgentState::send` turns a message away while
+    // the agent rewrites the conversation, and the words stay in the field. The field itself stays
+    // open because `/stop` is the one thing a person may still need to say in the middle of it —
+    // the command has to be typed somewhere, and a field switched off for the whole compaction made
+    // it unreachable exactly when it was worth the most.
+    let held = busy;
     // A name of its own, so the keyboard can be asked back for it after a send.
     let id = egui::Id::new("agent-message");
     let has_keyboard = ui.memory(|memory| memory.has_focus(id));
