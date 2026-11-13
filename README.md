@@ -103,11 +103,13 @@ and `Home`/`End` follow the cursor-key mode the program asked for, and `F1`..`F1
 sent as xterm sends them, and clicks reach a program that asked for the mouse
 (`mc` selects the file under the pointer). With `Shift` held the mouse works for the
 terminal again: a drag picks text even out of a program that wants the mouse, and
-`Ctrl+Shift+C` or `Ctrl+Insert` copies it, and `Shift+Insert` pastes. `Alt+F12` brings
-the terminal forward, `View` names both panels. Sessions live in a strip of their own
-above the screen: `+` opens another shell, `×` closes it with its process. A URL or a
-`file:line` in the output is a link: `Ctrl+Click` opens it — the page in the browser,
-the file at its line in the editor.
+`Ctrl+Shift+C` or `Ctrl+Insert` copies it, and `Shift+Insert` pastes. A pick is kept in
+rows of the scrollback rather than rows of the window, so it goes with the text when the
+view is scrolled, leaves sight with the lines it was made on, and comes back when they
+do. `Alt+F12` brings the terminal forward, `View` names both panels. Sessions live in a
+strip of their own above the screen: `+` opens another shell, `×` closes it with its
+process. A URL or a `file:line` in the output is a link: `Ctrl+Click` opens it — the
+page in the browser, the file at its line in the editor.
 
 Every panel of the window is a place, not a document, and every one of them can be put
 away: the `Panels` menu lists them all with the key that calls each one, and the `×` on
