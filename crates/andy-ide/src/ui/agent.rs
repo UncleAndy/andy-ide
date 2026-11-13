@@ -1339,6 +1339,12 @@ fn header(ui: &mut Ui, state: &mut AppState) {
 /// worked out, not the answer, and a panel that pours it into the same column makes the
 /// answer harder to find.
 fn transcript(ui: &mut Ui, state: &mut AppState) {
+    /// How much narrower than the room the words are laid out: the width of the vertical scrollbar
+    /// with a point or two of air, so that a wrapped line has somewhere to end.
+    const WRAP_SLACK: f32 = 20.0;
+    /// The least a column of words is laid out in, however narrow the panel is.
+    const WRAP_LEAST: f32 = 120.0;
+
     let lines = state.agent.transcript.clone();
     // What the rows below the conversation took last frame, and a line's worth more: the field
     // grows a line at a time, and the room for that line has to be given up on the frame it is
@@ -1393,12 +1399,22 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
     // A scroll area with nothing to scroll still takes room of its own — a panel left with a card and
     // no room for the conversation must not hand that card a sliver of what the answer needs.
     if height > 0.0 {
-        egui::ScrollArea::both()
+        // Read only by the checks (`AgentState::transcript_extent`): a bar a few words wide is
+        // easier to measure than to see.
+        #[cfg_attr(not(test), allow(unused_variables))]
+        let shown = egui::ScrollArea::both()
             .id_salt("agent-transcript")
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .max_height(height)
             .show(ui, |ui| {
+                // The words wrap a little inside the viewport, never at its very edge: the vertical
+                // scrollbar takes its width from that same edge, so an answer laid out to the last
+                // point of the room it was given made the conversation grow a horizontal bar a few
+                // words wide — on every answer, for nothing. A bar belongs to what is wide on
+                // purpose: a code block, a table, a diagram.
+                let wrap = (ui.available_width() - WRAP_SLACK).max(WRAP_LEAST);
+                ui.set_max_width(wrap);
                 // The conversation's words are drawn by egui's own labels (the markdown viewer among
                 // them), and the selection is egui's own too, deliberately: it draws the highlight out of
                 // the same galleys it hit-tests with, so what is picked out and what sits under the
@@ -1490,6 +1506,12 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                     // words out again the same way. A `Response::rect` is always in window space,
                 }
             });
+        // What the conversation came out at, for the check about the wrap: nothing in the panel
+        // reads it, and a bar a few words wide is the one thing the eye is worse at than a figure.
+        #[cfg(test)]
+        {
+            state.agent.transcript_extent = (shown.content_size, shown.inner_rect.size());
+        }
     }
 }
 

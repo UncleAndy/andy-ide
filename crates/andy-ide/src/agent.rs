@@ -439,6 +439,10 @@ pub struct AgentState {
     /// Not written down: it is a look at the agent's answer, not a thing about the project, and a
     /// launch opens on the project's own list.
     pub all_sessions: bool,
+    /// What the conversation's scroll area held last frame: its content, and the window it was
+    /// shown in. Kept for the checks only — a bar a few words wide is what it measures.
+    #[cfg(test)]
+    pub transcript_extent: (egui::Vec2, egui::Vec2),
     /// The last figure the agent sent for each conversation, by session id, kept with the
     /// workspace.
     ///
@@ -584,6 +588,8 @@ impl Default for AgentState {
             sessions_button: None,
             sessions_loading: false,
             all_sessions: false,
+            #[cfg(test)]
+            transcript_extent: (egui::Vec2::ZERO, egui::Vec2::ZERO),
             shown_rect: None,
             shown: false,
             started: None,

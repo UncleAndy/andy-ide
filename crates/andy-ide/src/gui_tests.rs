@@ -12026,6 +12026,45 @@ mod the_agent_panel {
     }
 
     #[test]
+    fn an_answer_is_laid_out_with_room_for_the_scrollbar_it_may_need() {
+        // The words used to be laid out to the very last point of the viewport, and the vertical
+        // scrollbar takes its width from that same edge: the conversation then had a horizontal bar a
+        // few words wide on every long answer, which is a bar nobody can use. The words stop short of
+        // the edge by the bar's own width, and the bar that is left belongs to whatever is genuinely
+        // wider than the panel.
+        let Some(mut gui) = with_agent() else {
+            println!("the stand-in agent is not built: the check was skipped");
+            return;
+        };
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+        gui.settle();
+        gui.harness.get_by_label("Start").click();
+        wait(&mut gui, "the agent coming up", |gui| {
+            gui.app().state.agent.status.starts_with("ready")
+        });
+
+        // A paragraph long enough to be laid out over and over, and none of it wider than a word.
+        gui.app_mut().state.agent.input = "long".to_owned();
+        gui.app_mut().state.agent.send();
+        wait(&mut gui, "the answer", |gui| !gui.app().state.agent.busy);
+        for _ in 0..4 {
+            gui.settle();
+        }
+        let (content, window) = gui.app().state.agent.transcript_extent;
+        assert!(
+            content.x <= window.x,
+            "the answer is wider than the conversation it was laid out in: \
+             content {content:?} against window {window:?}"
+        );
+        assert!(
+            window.x - content.x >= 8.0,
+            "the words were laid out to the last point of the window, and the scrollbar that \
+             may stand there has no room of its own: content {content:?} against window {window:?}"
+        );
+    }
+
+    #[test]
     fn the_whole_of_the_agents_list_is_a_row_away_and_a_visit_binds_a_conversation() {
         // The list is the project's own set, and nothing else: the agent serves every conversation
         // of every project, including the ones had in this directory that nobody opens again — a

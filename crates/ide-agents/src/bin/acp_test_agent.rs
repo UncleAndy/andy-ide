@@ -751,6 +751,36 @@ fn main() {
                         chunk(&session, "**bold** and `code`");
                         turn_answer(&session, id);
                     }
+                    // A paragraph with nothing in it that is wide on purpose: it wraps, and it has to
+                    // wrap inside the panel. The check reads the scroll area's own width, so the words
+                    // have to be long enough to reach the right edge several times over.
+                    "long" => {
+                        chunk(
+                            &session,
+                            "The quick brown fox jumps over the lazy dog, and then it keeps going \
+                             because a paragraph that stops at the edge of the panel says nothing \
+                             about the edge: it has to be long enough to be laid out again and \
+                             again, word by word, until the last line of it ends somewhere in the \
+                             middle of the column and nowhere near the border of the panel.",
+                        );
+                        turn_answer(&session, id);
+                    }
+                    // A code block wide on purpose: the words do not wrap, and the conversation is
+                    // meant to grow a horizontal bar for it rather than break the lines.
+                    "wide" => {
+                        // A block that cannot be laid out narrower, whatever room it is given: one
+                        // unbroken token, the shape of a long path or a hash in a log. This is what a
+                        // horizontal bar is for — the line is not wrapped, the conversation scrolls.
+                        chunk(
+                            &session,
+                            "```text\n\
+                             C:/build/checkout/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt\n\
+                             ```",
+                        );
+                        turn_answer(&session, id);
+                    }
                     // A compaction, held open for a while when the check asks for one: the panel is
                     // meant to show it in the history and hold its field until it ends.
                     "compress" => {
