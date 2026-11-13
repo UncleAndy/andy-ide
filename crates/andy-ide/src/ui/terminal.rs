@@ -97,15 +97,16 @@ const SELECTION: egui::Color32 = egui::Color32::from_rgb(38, 79, 120);
 /// the text, so it has to be known by name: the letter under the block is put back in this colour.
 const PAPER: egui::Color32 = egui::Color32::from_rgb(16, 18, 20);
 
-/// Where the top of the window stands among the rows of the text.
+/// Where the top of the window stands among the lines of the text.
 ///
-/// Rows of the text are counted from the top of the scrollback the session keeps, so a row of the
-/// text names the same line whatever the view is doing; the window shows the last of them, and a
-/// view walked `back` lines up has its top that many rows higher. `back` alone would not do:
-/// scrolling back moves the text *down* the window, and it is the top of the window that moves
-/// up the text.
-fn top_of(view: usize) -> u16 {
-    (ide_term::SCROLLBACK as u16).saturating_sub(u16::try_from(view).unwrap_or(u16::MAX))
+/// Lines of the text are counted from the oldest line the session still keeps, so a line keeps its
+/// number whatever happens around it: scrolling back moves the words down the window and the top of
+/// the window up the text, and printing pushes the words up the window while the lines above them
+/// grow by exactly the rows they moved. A number counted against the bottom of the window stayed
+/// put instead of both — which is what pressing `Enter` at a prompt showed, the highlight hanging
+/// over the line below the words it was made on.
+fn top_of(scrollback: usize, view: usize) -> u16 {
+    scrollback.saturating_sub(view).min(u16::MAX as usize) as u16
 }
 
 /// Text picked out with the mouse, in cells of the scrollback.
@@ -546,10 +547,11 @@ impl Terminal {
         };
         let session = &pane.session;
         let selection = pane.selection;
-        // Where this window stands in the text: the highlight is kept as rows of the text, and a
-        // row of the window is that many rows further down the text than its top.
-        let top = top_of(pane.view);
         session.with_screen_scrolled(pane.view, |screen| {
+            // Where this window stands in the text: the highlight is kept as lines of the text, and a
+            // row of the window is that many lines further down than its top. Both figures come from
+            // the screen each frame, because printing moves them.
+            let top = top_of(screen.scrollback_len(), screen.scrollback());
             for row in 0..rows {
                 for col in 0..cols {
                     let Some(cell) = screen.cell(row, col) else {
@@ -729,9 +731,11 @@ impl Terminal {
         let Some(pane) = self.pane_mut() else {
             return;
         };
-        // The cell under the pointer is read from the window; the selection is kept in rows of
-        // the text (see `Selection`), so where the window's top stands is added to it once, here.
-        let top = top_of(pane.view);
+        // The cell under the pointer is read from the window; the selection is kept in lines of the
+        // text (see `Selection`), so where the window's top stands is added to it once, here.
+        let top = pane.session.with_screen_scrolled(pane.view, |screen| {
+            top_of(screen.scrollback_len(), screen.scrollback())
+        });
 
         if released {
             pane.dragging = false;
@@ -855,11 +859,11 @@ impl Terminal {
         let text = session.with_screen_scrolled(pane.view, |screen| {
             let (rows, cols) = screen.size();
             let (rows, cols) = (rows.get(), cols.get());
-            // The ends are rows of the text; the screen answers about the rows of the window it is
+            // The ends are lines of the text; the screen answers about the rows of the window it is
             // looking at, which start where the window's top stands. A selection that runs off the
             // top or the bottom is copied as far as it can be seen — the rest of it is not on this
             // screen, and a line read from a row that is not shown would be a line nobody picked.
-            let top = top_of(pane.view);
+            let top = top_of(screen.scrollback_len(), screen.scrollback());
             let first = start.1.max(top);
             let last = end.1.min(top.saturating_add(rows.saturating_sub(1)));
             if first > last {
@@ -1782,6 +1786,28 @@ mod panes {
     use super::{Selection, Terminal, top_of};
     use std::time::{Duration, Instant};
 
+    /// Where a line of the shell's output stands on the window, and how much text is above it.
+    ///
+    /// A cell holds one character, so a row of words is read off the whole row; the count of lines
+    /// the session keeps above the window is what turns a row of the window into a line of the text.
+    fn measure(terminal: &Terminal, needle: &str) -> (u16, u16, u16, usize) {
+        let pane = terminal.panes.first().expect("no pane");
+        pane.session.with_screen_scrolled(0, |screen| {
+            let (rows, cols) = screen.size();
+            let (rows, cols) = (rows.get(), cols.get());
+            let found = (0..rows)
+                .find(|row| {
+                    let said: String = (0..cols)
+                        .filter_map(|col| screen.cell(*row, col))
+                        .map(|cell| cell.contents())
+                        .collect();
+                    said.contains(needle)
+                })
+                .unwrap_or_else(|| panic!("{needle} is not on the screen"));
+            (rows, cols, found, screen.scrollback_len())
+        })
+    }
+
     fn wait_for(terminal: &Terminal, needle: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
@@ -1794,10 +1820,11 @@ mod panes {
     }
 
     #[test]
-    fn a_selection_belongs_to_the_text_and_rides_the_scrollback() {
-        // A highlight kept as a row of the window stayed where it was while the text scrolled under
-        // it: the words under the pointer changed, the picked row did not, and what was copied was a
-        // line nobody had picked. Rows of the text are what a selection is made of now.
+    fn a_selection_belongs_to_the_text_through_scrolling_and_through_printing() {
+        // A highlight kept as a row of the window stayed where it was while the text moved under it:
+        // scrolling pushed the words down, a shell printing at the prompt pushed them up, and either
+        // way the words under the pointer changed while the picked row did not — so what was copied
+        // was a line nobody had picked. Lines of the text are what a selection is made of now.
         let mut terminal = Terminal::new();
         terminal.ensure_started(80, 24);
         terminal
@@ -1805,32 +1832,14 @@ mod panes {
             .unwrap();
         assert!(wait_for(&terminal, "LINE-40"), "the shell said nothing");
 
-        // Where the last two lines stand on the window, counted from the top of what it shows.
-        let (rows, cols, line) = {
-            let pane = terminal.panes.first().expect("no pane");
-            pane.session.with_screen_scrolled(0, |screen| {
-                let (rows, cols) = screen.size();
-                let (rows, cols) = (rows.get(), cols.get());
-                // A cell holds one character, so a row is what the words are read from.
-                let found = (0..rows)
-                    .find(|row| {
-                        let said: String = (0..cols)
-                            .filter_map(|col| screen.cell(*row, col))
-                            .map(|cell| cell.contents())
-                            .collect();
-                        said.contains("LINE-40")
-                    })
-                    .expect("the last line is not on the screen");
-                (rows, cols, found)
-            })
-        };
+        let (rows, cols, line, scrollback) = measure(&terminal, "LINE-40");
         assert!(line + 1 < rows, "the line has no room under it: {line}");
 
-        // One line of that text, picked out where it stands at the bottom of the scrollback — in rows
-        // of the text, which is what a press is turned into (`top_of`).
+        // That line, picked out where it stands at the bottom of the scrollback — in lines of the
+        // text, which is what a press is turned into (`top_of`).
         let selected = Selection {
-            anchor: (0, top_of(0) + line),
-            head: (cols.saturating_sub(1), top_of(0) + line + 1),
+            anchor: (0, top_of(scrollback, 0) + line),
+            head: (cols.saturating_sub(1), top_of(scrollback, 0) + line),
         };
         terminal.panes.first_mut().expect("no pane").selection = Some(selected);
         let picked = terminal.selected_text().expect("nothing was selected");
@@ -1847,12 +1856,23 @@ mod panes {
             Some(picked.as_str()),
             "the selection did not stay with the text it was made on"
         );
-        // Which is the rule the painting follows: a row of the window is a row of the text, and the
-        // text has not moved — the window has.
+        terminal.panes.first_mut().expect("no pane").view = 0;
+
+        // The shell prints three lines at the prompt: the words go *up* the window, which is the
+        // case a row of the window answered wrongly — `Enter` at a prompt showed it.
+        terminal
+            .write(b"echo AFTER-1; echo AFTER-2; echo AFTER-3\n")
+            .unwrap();
+        assert!(wait_for(&terminal, "AFTER-3"), "the shell printed nothing");
         assert_eq!(
-            top_of(0) + line,
-            top_of(1) + line + 1,
-            "a row of the text moved when the view was scrolled"
+            terminal.selected_text().as_deref(),
+            Some(picked.as_str()),
+            "the selection did not stay with the text when the shell printed below it"
+        );
+        let (_, _, moved, _) = measure(&terminal, "LINE-40");
+        assert!(
+            moved < line,
+            "the text did not move up the window when the shell printed: {line} -> {moved}"
         );
 
         // A selection the scrollback has pushed out of the window is not copied: the rows the screen
