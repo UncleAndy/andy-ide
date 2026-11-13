@@ -8498,6 +8498,79 @@ mod the_agent_panel {
     }
 
     #[test]
+    fn the_panels_own_stop_is_offered_with_the_agents_commands() {
+        // A word a person can type and cannot find is a word only somebody who already knows it can
+        // use: `/stop` is the panel's own, the agent never hears of it, so it is not in the agent's
+        // answer and has to be offered beside it — and picking it has to work, which it does not if
+        // the completed text is not read as the command.
+        let Some(mut gui) = with_agent() else {
+            println!("the stand-in agent is not built: the check was skipped");
+            return;
+        };
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+        gui.settle();
+        gui.harness.get_by_label("Start").click();
+        wait(&mut gui, "the agent starting", |gui| {
+            gui.app().state.agent.status.starts_with("ready")
+        });
+
+        // A slash, and the list of commands appears over the field.
+        gui.app_mut().state.agent.input = "/".to_owned();
+        gui.settle();
+        assert!(
+            painted_text(&gui, "/stop  stop the answer being written"),
+            "the panel's own /stop is not in the list of commands"
+        );
+        // What is typed narrows the list, and the row is still the one asked for.
+        gui.app_mut().state.agent.input = "/sto".to_owned();
+        gui.settle();
+        assert!(
+            painted_text(&gui, "/stop  stop the answer being written"),
+            "the panel's own /stop is not found by the first letters of its name"
+        );
+
+        // A turn with time in it, and the command taken from the list the way a person takes it.
+        gui.app_mut().state.agent.input = "slow".to_owned();
+        gui.app_mut().state.agent.send();
+        wait(&mut gui, "the answer being written", |gui| {
+            gui.app().state.agent.busy
+        });
+        gui.app_mut().state.agent.input = "/sto".to_owned();
+        gui.settle();
+        gui.harness
+            .get_by_label("/stop  stop the answer being written")
+            .click();
+        gui.settle();
+        // The row writes the command out with the space a command that takes something would want.
+        // This one takes nothing, and the space costs nothing: `send` trims what was typed before
+        // it reads the word, which is what makes the completed row a command and not a message.
+        assert_eq!(
+            gui.app().state.agent.input,
+            "/stop ",
+            "the picked row did not write the command into the field"
+        );
+        gui.app_mut().state.agent.send();
+        assert!(
+            gui.app().state.agent.input.is_empty(),
+            "the picked command stayed in the field"
+        );
+        wait(&mut gui, "the answer stopping", |gui| {
+            !gui.app().state.agent.busy
+        });
+        assert!(
+            gui.app().state.agent.running(),
+            "stopping the answer stopped the agent as well"
+        );
+        assert!(
+            gui.app().state.agent.status.contains("cancelled"),
+            "the picked command stopped nothing: {:?}",
+            gui.app().state.agent.status
+        );
+        gui.app_mut().state.agent.stop();
+    }
+
+    #[test]
     fn a_restored_session_that_is_still_working_offers_to_stop_it() {
         // The agent a person stopped may have been in the middle of a turn: the session
         // comes back writing, and nothing will announce the end of a turn this panel never

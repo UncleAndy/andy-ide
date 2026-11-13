@@ -387,6 +387,10 @@ the ones that take an argument. Typing `/` offers them back over the field with 
 words; what is typed narrows the list; `↑`/`↓` move along it; `Enter` or `Tab` completes the one
 the keyboard is on rather than sending half a command. A command is sent as a prompt that begins
 with it, which is the only way the protocol carries one.
+The panel answers one word of its own, and it is offered with the rest: `/stop` ends the
+answer being written — the same door as the foot's `Cancel`, ACP `session/cancel` — and
+never reaches the agent as a prompt. It is read before the queue and before a
+compaction's guard, because those are exactly the states a person wants out of.
 
 The person's own request is drawn as a block of its own with square corners and in a heavier
 weight than the rest, so that an answer can be read against the question it answers. The heavier

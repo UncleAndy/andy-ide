@@ -1545,6 +1545,20 @@ fn question(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
+/// The commands the panel answers itself, offered before the agent's own.
+///
+/// They never reach the agent — `/stop` ends the turn in flight through ACP `session/cancel` —
+/// so they are not in the answer the agent gives, and a word a person can type and cannot find
+/// is a word only somebody who already knows it can use.
+fn own_commands() -> Vec<AgentCommand> {
+    vec![AgentCommand {
+        name: "stop".to_owned(),
+        description: "stop the answer being written".to_owned(),
+        // It takes nothing: the hint is what the row says a command wants after its name.
+        hint: None,
+    }]
+}
+
 /// The field, and the button that sends it.
 fn input(ui: &mut Ui, state: &mut AppState) {
     /// One command row in the list: the height of a row, and how many are shown at most.
@@ -1572,17 +1586,15 @@ fn input(ui: &mut Ui, state: &mut AppState) {
     // Read out of the panel and owned here: the list is drawn after the field, and the field
     // is where the person is typing — a borrow of the commands would be in the way of it.
     let matches: Vec<AgentCommand> = match typed {
-        Some(typed) => state
-            .agent
-            .commands
-            .iter()
+        Some(typed) => own_commands()
+            .into_iter()
+            .chain(state.agent.commands.iter().cloned())
             .filter(|command| {
                 command
                     .name
                     .to_lowercase()
                     .starts_with(&typed.to_lowercase())
             })
-            .cloned()
             .collect(),
         None => Vec::new(),
     };
