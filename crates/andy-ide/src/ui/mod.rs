@@ -10,6 +10,7 @@ pub mod history;
 pub mod hover;
 pub mod markdown;
 pub mod naming;
+pub mod palette;
 pub mod preview;
 pub mod problems;
 pub mod prompt;

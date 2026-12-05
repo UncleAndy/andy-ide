@@ -454,6 +454,28 @@ impl App {
         crate::ui::prompt::show(ui.ctx(), &mut self.state);
         crate::ui::folder::show(ui.ctx(), &mut self.state);
         crate::ui::naming::show(ui.ctx(), &mut self.state);
+        // The palette answers with what was picked, and the answer is carried out here, where both
+        // the state and the dock are in hand.
+        if let Some(wanted) = crate::ui::palette::show(ui.ctx(), &mut self.state) {
+            match wanted {
+                crate::ui::palette::Wanted::Command(command) => {
+                    command.run(&mut self.state, &mut self.dock);
+                }
+                crate::ui::palette::Wanted::Panel(tab) => {
+                    show_panel(&mut self.dock, &mut self.state, tab);
+                }
+                crate::ui::palette::Wanted::Theme => {
+                    self.state.config.theme = match self.state.config.theme {
+                        ide_core::Theme::Dark => ide_core::Theme::Light,
+                        ide_core::Theme::Light => ide_core::Theme::Dark,
+                    };
+                    self.state.save_config();
+                }
+                crate::ui::palette::Wanted::Quit => {
+                    self.state.quit_requested = true;
+                }
+            }
+        }
         crate::ui::settings::show(ui.ctx(), &mut self.state, &mut self.dock);
         match self.state.rename.show(ui.ctx()) {
             crate::ui::rename::Reply::Submit => self.state.submit_rename(),
@@ -678,6 +700,8 @@ pub(crate) enum Command {
     PreviousTab,
     Fullscreen,
     Settings,
+    Palette,
+    Quit,
 }
 
 impl Command {
@@ -745,6 +769,13 @@ impl Command {
             Command::Settings => {
                 state.settings.open_at(None);
             }
+            Command::Palette => {
+                state.palette.open();
+            }
+            Command::Quit => {
+                // The window's own door, so unsaved work is asked about on the way out.
+                state.quit_requested = true;
+            }
             Command::Blame => {
                 state.toggle_blame();
             }
@@ -763,6 +794,41 @@ impl Command {
             Command::PreviousTab => {
                 state.tabs.step(false);
             }
+        }
+    }
+
+    /// The command as a line of a menu or of the palette.
+    ///
+    /// The keys section of the settings says what a command *does* (`the definition`), which reads
+    /// well beside a key and badly in a list of things to press.
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Command::CloseTab => "Close tab",
+            Command::Save => "Save",
+            Command::SaveAll => "Save all",
+            Command::TogglePreview => "Toggle preview",
+            Command::QuickOpen => "Go to file",
+            Command::Find => "Find in file",
+            Command::Replace => "Replace in file",
+            Command::NextMatch => "Next match",
+            Command::PreviousMatch => "Previous match",
+            Command::ProjectSymbols => "Go to symbol in project",
+            Command::FileSymbols => "Go to symbol in file",
+            Command::References => "Go to references",
+            Command::Definition => "Definition",
+            Command::Implementations => "Implementations",
+            Command::IncomingCalls => "Callers",
+            Command::Rename => "Rename",
+            Command::Blame => "Blame",
+            Command::Terminal => "Show Terminal",
+            Command::Git => "Show Git",
+            Command::Agent => "Show Agent",
+            Command::NextTab => "Next tab",
+            Command::PreviousTab => "Previous tab",
+            Command::Fullscreen => "Full screen",
+            Command::Settings => "Settings",
+            Command::Palette => "Show all commands",
+            Command::Quit => "Quit",
         }
     }
 
@@ -794,6 +860,8 @@ impl Command {
             Command::PreviousTab => "the tab before",
             Command::Fullscreen => "full screen",
             Command::Settings => "settings",
+            Command::Palette => "the palette",
+            Command::Quit => "quit",
         }
     }
 }
@@ -937,9 +1005,23 @@ pub(crate) const KEYS: &[(KeyboardShortcut, Command)] = &[
         KeyboardShortcut::new(Modifiers::CTRL, Key::W),
         Command::CloseTab,
     ),
+    // The palette first of the two: `Ctrl+Shift+P` is the longer chord, and the loop reads the
+    // longer one before the shorter or the shorter swallows it. `F1` is the same door.
+    (
+        KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::P),
+        Command::Palette,
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::NONE, Key::F1),
+        Command::Palette,
+    ),
     (
         KeyboardShortcut::new(Modifiers::CTRL, Key::P),
         Command::QuickOpen,
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::CTRL, Key::Q),
+        Command::Quit,
     ),
     (
         KeyboardShortcut::new(Modifiers::CTRL, Key::F),

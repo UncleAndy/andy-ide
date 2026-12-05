@@ -268,6 +268,8 @@ pub struct BlameView {
 pub const PROCESSING: &str = " processing";
 
 pub struct AppState {
+    /// The list of every command, opened by `Ctrl+Shift+P`.
+    pub palette: crate::ui::palette::Palette,
     /// Whether the window's fonts have been handed to egui yet.
     ///
     /// They are set once, from the first frame: the fonts egui brings carry no `↳` and none of
@@ -461,6 +463,7 @@ impl AppState {
                 ..TreeState::default()
             },
             config,
+            palette: crate::ui::palette::Palette::default(),
             fonts_set: false,
             fullscreen_asked: false,
             completion: crate::ui::completion::Completion::new(),

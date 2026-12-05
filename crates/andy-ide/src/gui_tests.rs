@@ -108,6 +108,85 @@ impl Gui {
 }
 
 #[test]
+fn the_palette_opens_by_its_key_and_does_what_is_picked() {
+    // `Ctrl+Shift+P` is the door a standard editor has, and what it offers is the window's own table
+    // of commands: a palette that holds some of them is a palette a person learns not to trust.
+    let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+    gui.harness.key_press_modifiers(
+        egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        },
+        egui::Key::P,
+    );
+    gui.settle();
+    assert!(
+        gui.app().state.palette.open,
+        "Ctrl+Shift+P did not open the palette"
+    );
+    assert!(
+        painted_text(&gui, "Type the name of a command"),
+        "the palette is open and says nothing"
+    );
+
+    // Typed at, it narrows; `Enter` does what the row in front says.
+    gui.harness
+        .event(egui::Event::Text("toggle preview".to_owned()));
+    gui.settle();
+    // The row says the command and its keys, so the whole line is what a person reads.
+    assert!(
+        gui.harness
+            .query_by_label_contains("Toggle preview")
+            .is_some(),
+        "the command is not in the list by its name"
+    );
+    gui.harness.key_press(egui::Key::Enter);
+    gui.settle();
+    assert!(
+        gui.app().state.preview_open,
+        "the picked command did nothing"
+    );
+    assert!(
+        !gui.app().state.palette.open,
+        "the palette stayed open after a command was picked"
+    );
+}
+
+#[test]
+fn the_palette_says_so_when_nothing_by_that_name_exists() {
+    let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+    gui.harness.key_press_modifiers(
+        egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        },
+        egui::Key::P,
+    );
+    gui.settle();
+    gui.harness
+        .event(egui::Event::Text("nothing-has-this-name".to_owned()));
+    gui.settle();
+    assert!(
+        painted_text(&gui, "nothing by that name"),
+        "an empty list says nothing about being empty"
+    );
+    gui.harness.key_press(egui::Key::Enter);
+    gui.settle();
+    assert!(
+        gui.app().state.palette.open,
+        "a command that is not there closed the palette"
+    );
+    gui.harness.key_press(egui::Key::Escape);
+    gui.settle();
+    assert!(
+        !gui.app().state.palette.open,
+        "Escape does not put the palette away"
+    );
+}
+
+#[test]
 fn the_window_has_a_menu_a_project_tree_and_a_status_bar() {
     let gui = Gui::new(&[("a.rs", "fn a() {}\n"), ("notes.txt", "text\n")], None);
 
@@ -6974,9 +7053,14 @@ mod the_other_settings {
             )),
             "Ctrl+S"
         );
+        // A command with two keys has a row per key — `Ctrl+Shift+P` and `F1` are the same door, and
+        // the table says both — so a name may stand more than once on screen.
         for (_, command) in crate::app::KEYS {
             assert!(
-                gui.harness.query_by_label(command.name()).is_some(),
+                gui.harness
+                    .get_all_by_label(command.name())
+                    .next()
+                    .is_some(),
                 "`{}` is not in the keys table on screen",
                 command.name()
             );

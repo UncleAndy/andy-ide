@@ -220,11 +220,6 @@ pub fn metrics(style: &mut egui::Style) {
 mod tests {
     use super::*;
 
-    /// How bright a colour reads, the way an eye weighs the three channels.
-    fn luma(colour: Color32) -> f32 {
-        0.299 * colour.r() as f32 + 0.587 * colour.g() as f32 + 0.114 * colour.b() as f32
-    }
-
     /// How far apart two colours read, in the channel that differs most.
     fn apart(a: Color32, b: Color32) -> f32 {
         let gap = |x: u8, y: u8| (x as f32 - y as f32).abs();
