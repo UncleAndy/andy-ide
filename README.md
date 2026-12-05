@@ -128,7 +128,7 @@ along the bottom beside the problems — and that arrangement is kept with the p
 a window reopened puts a put-away panel back where it stood. Which panels are on screen,
 and where each of them stands, are remembered with the project in `.andy-ide`: the
 layout is written out together with the list of what was put away, so the next launch is
-the window that was left — and so is a move to that project through the `Project` menu,
+the window that was left — and so is a move to that project through the `File` menu,
 which brings its panels, their places and the agent that was on duty in it, rather than
 a window built again from the defaults. A layout is read back, not rebuilt — a panel
 that was dragged somewhere of its own stays there, and only a panel the layout has never
@@ -446,9 +446,14 @@ cargo build
 cargo run -p andy-ide -- --project ~/projects/RUST/andy-ide
 ```
 
-`Ctrl` `,` — or `Settings…` in the `View` menu — opens the settings: one dialog with a
-section on the left and that section on the right. `View` keeps the commands — `Find in
-file`, `Replace in file`, `Quick open`, `Settings…`, `Full screen` — and the theme; the
+`Ctrl` `,` — or `Settings…` in the `File` menu — opens the settings: one dialog with a
+section on the left and that section on the right. The commands are where a standard editor
+keeps them: `File` (open, recent, save, settings, quit), `Edit` (find, replace, the matches,
+rename), `View` (the theme, full screen), `Go` (a file, a symbol, the definition, the
+references, the callers), `Terminal` (the shell, git, the agent), `Panels` and `Help`. Every
+line that has a key names it, read from the one table the window answers to, and `Ctrl`
+`Shift` `P` (or `F1`) opens that table as a list: type at it by word or by key, `Enter` runs
+the row in front. The
 scale of the whole window sits in the settings' `View` section, a row of sizes from 75 %
 to 200 %, each press landing on one of them, because a slider moves its handle to
 wherever the pointer pressed and either magnified the window or shrank it under a touch
@@ -478,7 +483,7 @@ answers to, read from the one table in the code; changing them is a separate pie
 work.
 
 Started without `--project`, the editor opens the project that was open last, and skips
-the remembered ones whose directory is gone. The `Project` menu holds the list, a folder
+the remembered ones whose directory is gone. The `File` menu holds the list, a folder
 dialog for a project that is not in it, and a cross on every row. `Open folder…` opens
 the dialog at the project in front, lists the folders of one directory, walks into them
 by a click and opens the one in front — the window draws that dialog itself, because the
