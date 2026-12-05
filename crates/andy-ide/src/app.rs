@@ -1051,7 +1051,11 @@ fn panels_menu(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab
 
 fn menu_bar(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>) {
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.menu_button("Project", |ui| {
+        // The order a desktop's editor has: what is done to the window's files, what is done to the
+        // text, how it is looked at, where to go in it, what is managed beside it, and what is said
+        // about the program. The panels keep a menu of their own — a panel is a place, not a way of
+        // looking at a file — and it stands where a standard window keeps its panels.
+        ui.menu_button("File", |ui| {
             // A project that is not in the list is opened from the folder dialog, which the window
             // draws itself: the desktop's own never appeared on this desk.
             if ui.button("Open folder\u{2026}").clicked() {
@@ -1090,38 +1094,33 @@ fn menu_bar(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>) 
                     }
                 });
             }
+            ui.separator();
+            menu_command(ui, "Save", Command::Save, state, dock);
+            menu_command(ui, "Save all", Command::SaveAll, state, dock);
+            ui.separator();
+            menu_command(ui, "Settings\u{2026}", Command::Settings, state, dock);
+            ui.separator();
+            if ui.button("Quit").clicked() {
+                // The window's own door, so unsaved work is asked about on the way out.
+                state.quit_requested = true;
+                ui.close();
+            }
+        });
+
+        ui.menu_button("Edit", |ui| {
+            menu_command(ui, "Find in file", Command::Find, state, dock);
+            menu_command(ui, "Replace in file", Command::Replace, state, dock);
+            ui.separator();
+            menu_command(ui, "Next match", Command::NextMatch, state, dock);
+            menu_command(ui, "Previous match", Command::PreviousMatch, state, dock);
+            ui.separator();
+            menu_command(ui, "Rename symbol", Command::Rename, state, dock);
         });
 
         // What is left is about the window and the file in front of it. The switches of the project —
         // hidden files, the preview, the hints — belong to the project and are set where the project is:
-        // the tree's own header, and the settings. Every line starts with a capital, the way the other
-        // menus do.
+        // the tree's own header, and the settings.
         ui.menu_button("View", |ui| {
-            if ui.button("Find in file	Ctrl+F").clicked() {
-                crate::ui::search::open(state, false);
-            }
-            if ui.button("Replace in file	Ctrl+H").clicked() {
-                crate::ui::search::open(state, true);
-            }
-            if ui.button("Quick open	Ctrl+P").clicked() {
-                state.quick_open.open();
-                ui.close();
-            }
-            if ui
-                .button("Settings\u{2026}	Ctrl+,")
-                .on_hover_text("Theme, scale, indentation, saving, the panels of this project")
-                .clicked()
-            {
-                state.settings.open_at(None);
-                ui.close();
-            }
-            ui.separator();
-            // The window, not what is in it. The key is named beside it, the way the panels name
-            // theirs.
-            if ui.button("Full screen	F11").clicked() {
-                state.fullscreen_asked = true;
-                ui.close();
-            }
             let mut dark = state.config.theme == ide_core::Theme::Dark;
             if ui.checkbox(&mut dark, "Dark theme").changed() {
                 state.config.theme = if dark {
@@ -1131,9 +1130,62 @@ fn menu_bar(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>) 
                 };
                 state.save_config();
             }
+            ui.separator();
+            menu_command(ui, "Full screen", Command::Fullscreen, state, dock);
+        });
+
+        ui.menu_button("Go", |ui| {
+            menu_command(ui, "Go to file\u{2026}", Command::QuickOpen, state, dock);
+            ui.separator();
+            menu_command(
+                ui,
+                "Go to symbol in file",
+                Command::FileSymbols,
+                state,
+                dock,
+            );
+            menu_command(
+                ui,
+                "Go to symbol in project",
+                Command::ProjectSymbols,
+                state,
+                dock,
+            );
+            ui.separator();
+            menu_command(ui, "Go to definition", Command::Definition, state, dock);
+            menu_command(ui, "Go to references", Command::References, state, dock);
+            menu_command(
+                ui,
+                "Go to implementations",
+                Command::Implementations,
+                state,
+                dock,
+            );
+            menu_command(ui, "Go to callers", Command::IncomingCalls, state, dock);
+        });
+
+        ui.menu_button("Terminal", |ui| {
+            menu_command(ui, "Terminal", Command::Terminal, state, dock);
+            menu_command(ui, "Git", Command::Git, state, dock);
+            menu_command(ui, "Agent", Command::Agent, state, dock);
         });
 
         ui.menu_button("Panels", |ui| panels_menu(ui, state, dock));
+
+        ui.menu_button("Help", |ui| {
+            if ui.button("Keyboard shortcuts").clicked() {
+                state
+                    .settings
+                    .open_at(Some(crate::ui::settings::Section::Keys));
+                ui.close();
+            }
+            if ui.button("About").clicked() {
+                state
+                    .settings
+                    .open_at(Some(crate::ui::settings::Section::About));
+                ui.close();
+            }
+        });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             match &state.project {
@@ -1142,6 +1194,36 @@ fn menu_bar(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>) 
             };
         });
     });
+}
+
+/// One line of a menu: what it does, the keys that do the same thing beside it, and the command
+/// itself when the line is pressed.
+///
+/// The keys are read from [`KEYS`] rather than written into the line, so a chord that changes
+/// changes the menu with it — a menu that names keys of its own is a menu that teaches the wrong
+/// ones.
+fn menu_command(
+    ui: &mut egui::Ui,
+    title: &str,
+    command: Command,
+    state: &mut AppState,
+    dock: &mut DockState<Tab>,
+) {
+    let line = match keys_of(command) {
+        Some(keys) => format!("{title}\t{keys}"),
+        None => title.to_owned(),
+    };
+    if ui.button(line).clicked() {
+        command.run(state, dock);
+        ui.close();
+    }
+}
+
+/// The keys the window reads a command by, if it has any.
+fn keys_of(command: Command) -> Option<String> {
+    KEYS.iter()
+        .find(|(_, named)| std::mem::discriminant(named) == std::mem::discriminant(&command))
+        .map(|(shortcut, _)| crate::ui::settings::format_shortcut(*shortcut))
 }
 
 #[cfg(test)]

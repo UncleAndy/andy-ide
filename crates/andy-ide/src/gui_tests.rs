@@ -111,16 +111,10 @@ impl Gui {
 fn the_window_has_a_menu_a_project_tree_and_a_status_bar() {
     let gui = Gui::new(&[("a.rs", "fn a() {}\n"), ("notes.txt", "text\n")], None);
 
-    // The menu bar.
-    assert!(
-        gui.harness.query_by_label("Project").is_some(),
-        "no Project menu"
-    );
-    assert!(gui.harness.query_by_label("View").is_some(), "no View menu");
-    assert!(
-        gui.harness.query_by_label("Panels").is_some(),
-        "no Panels menu"
-    );
+    // The menu bar: the order a desktop's editor has.
+    for menu in ["File", "Edit", "View", "Go", "Terminal", "Panels", "Help"] {
+        assert!(gui.harness.query_by_label(menu).is_some(), "no {menu} menu");
+    }
 
     // The project tree, read as labels.
     assert!(
@@ -7685,7 +7679,7 @@ mod opening_a_project {
             std::slice::from_ref(&project)
         );
 
-        gui.harness.get_by_label("Project").click();
+        gui.harness.get_by_label("File").click();
         gui.settle();
         gui.harness.get_by_label("\u{00d7}").click();
         gui.settle();
@@ -7714,7 +7708,7 @@ mod opening_a_project {
         assert!(gui.app().state.prompt.is_none());
 
         // And answering takes it away, from the list and from the file the next launch reads.
-        gui.harness.get_by_label("Project").click();
+        gui.harness.get_by_label("File").click();
         gui.settle();
         gui.harness.get_by_label("\u{00d7}").click();
         gui.settle();
@@ -7749,7 +7743,7 @@ mod opening_a_project {
             .to_path_buf();
         let inner = folder_inside(&here);
 
-        gui.harness.get_by_label("Project").click();
+        gui.harness.get_by_label("File").click();
         gui.settle();
         gui.harness.get_by_label("Open folder\u{2026}").click();
         gui.settle();
@@ -7797,7 +7791,7 @@ mod opening_a_project {
             .to_path_buf();
         let inner = folder_inside(&here);
 
-        gui.harness.get_by_label("Project").click();
+        gui.harness.get_by_label("File").click();
         gui.settle();
         gui.harness.get_by_label("Open folder\u{2026}").click();
         gui.settle();
@@ -7839,7 +7833,7 @@ mod opening_a_project {
             .root()
             .to_path_buf();
 
-        gui.harness.get_by_label("Project").click();
+        gui.harness.get_by_label("File").click();
         gui.settle();
         gui.harness.get_by_label("Open folder\u{2026}").click();
         gui.settle();
@@ -8127,7 +8121,7 @@ mod the_agent_panel {
     fn open_from_the_menu(gui: &mut Gui, project: &std::path::Path) {
         gui.app_mut().state.recent.add(project.to_path_buf());
         gui.settle();
-        gui.harness.get_by_label("Project").click();
+        gui.harness.get_by_label("File").click();
         gui.settle();
         let label = crate::state::display_name(project);
         gui.harness.get_by_label(&label).click();
