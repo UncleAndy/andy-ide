@@ -236,6 +236,9 @@ fn main() {
     // a setting. Hermes' words for both.
     let mut policy = "ask".to_owned();
     let mut effort = "default".to_owned();
+    // A turn lost when the agent restarted: the session refuses everything with `unknown_execution`
+    // until the lost turn is acknowledged (`/discard <id>`), the way a Hermes session does.
+    let mut lost_turn = std::env::var("ACP_TEST_LOST_TURN").ok();
     // The directory the client handed over when it opened the session.
     let mut cwd = String::new();
     // What it claimed it would do for us, and what it said about files.
@@ -620,6 +623,12 @@ fn main() {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                if config == "model"
+                    && let Some(lost) = lost_turn.clone()
+                {
+                    refused_lost_turn(&session, id, &lost);
+                    continue;
+                }
                 // Hermes puts a switch of model over a large session to the person first; the stand-in mirrors
                 // that when asked to, so the panel's handling of a change that is a question first is covered.
                 if config == "model"
@@ -667,6 +676,10 @@ fn main() {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                if let Some(lost) = lost_turn.clone() {
+                    refused_lost_turn(&session, id, &lost);
+                    continue;
+                }
                 if std::env::var_os("ACP_TEST_CONFIRM_MODEL_SWITCH").is_some()
                     && !confirm(
                         &lines_rx,
@@ -740,6 +753,16 @@ fn main() {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                // `/discard <id>` acknowledges the lost turn: nothing is answered, and the session takes
+                // work again — as in Hermes, where the command is a control and not a prompt of the model.
+                if let Some(lost) = lost_turn.clone()
+                    && text.trim().starts_with("/discard")
+                    && text.contains(&lost)
+                {
+                    lost_turn = None;
+                    answer(id, json!({"stopReason": "end_turn"}));
+                    continue;
+                }
                 match text.trim() {
                     "hello" => {
                         thought(&session, "pondering the greeting");
@@ -1097,6 +1120,27 @@ fn chunk(session: &str, text: &str) {
                 "content": {"type": "text", "text": text}
             }
         }
+    }));
+}
+
+/// The refusal Hermes answers on a conversation whose turn was lost when it restarted.
+///
+/// The sentence is the agent's own (`acp_adapter/gateway_server.py::_unknown_recovery`), ids and all: the
+/// panel has nothing else to read the cure from, so the stand-in says it word for word.
+fn refused_lost_turn(session: &str, id: Option<Value>, lost: &str) {
+    chunk(
+        session,
+        &format!(
+            "unknown_execution: do not resend accepted input; a turn in this session was lost when the \
+             gateway restarted and its outcome is unknown (your input is accepted and kept). Send \
+             `/discard {lost}` here (or `hermes sessions discard {session}` in a terminal), then continue."
+        ),
+    );
+    let Some(id) = id else { return };
+    send(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": -32603, "message": "Internal error", "data": {"details": "unknown_execution"}}
     }));
 }
 

@@ -9631,6 +9631,56 @@ mod the_agent_panel {
     }
 
     #[test]
+    fn a_model_pick_acknowledges_a_turn_lost_when_the_agent_restarted() {
+        // A session whose turn was lost when the agent restarted refuses everything with
+        // `unknown_execution` — a model pick, a fork of it, a new turn — and only `/discard <id>` frees
+        // it. The panel reads the id out of the agent's own sentence, acknowledges the turn and asks for
+        // the pick again, so neither the conversation nor the model is lost to a restart.
+        let Some(mut gui) =
+            with_agent_env(&[("ACP_TEST_LOST_TURN", "f663a7ac266646a3b8c3b4d1ef7b4a96")])
+        else {
+            println!("the stand-in agent is not built: the check was skipped");
+            return;
+        };
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+        gui.settle();
+        gui.harness.get_by_label("Start").click();
+        wait(&mut gui, "the models and settings", |gui| {
+            gui.app().state.agent.models.len() == 4 && gui.app().state.agent.options.len() == 2
+        });
+
+        gui.harness.get_by_label_contains("Small ▾").click();
+        gui.settle();
+        gui.harness.get_by_label_contains("GPT-5").click();
+        wait(&mut gui, "the model switching", |gui| {
+            gui.app().state.agent.current_model.as_deref() == Some("openai/gpt-5")
+        });
+
+        let notes: Vec<String> = gui
+            .app()
+            .state
+            .agent
+            .transcript
+            .iter()
+            .filter_map(|line| match line {
+                crate::agent::Line::Note(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            notes.iter().any(|text| text.contains("lost a turn")),
+            "the panel never said the turn was lost: {notes:?}"
+        );
+        assert_eq!(
+            switches(&gui),
+            vec!["model: OpenAI \u{b7} GPT-5".to_owned()],
+            "the model the person picked was not the one that answered"
+        );
+        gui.app_mut().state.agent.stop();
+    }
+
+    #[test]
     fn a_change_of_model_or_thinking_is_said_in_the_conversation() {
         // A switch changes what answers and how hard it thinks. Nothing else in the panel
         // says so in the conversation, and an answer written by a model a person did not

@@ -217,6 +217,58 @@ enum Command {
     Fresh,
 }
 
+/// A conversation whose turn was lost when the agent restarted, and what the panel does about it.
+///
+/// Such a session refuses everything — a model pick, a fork of it, a new turn — with `unknown_execution`:
+/// an admission of a turn whose end never arrived sits in the agent's own record, and it says so in the
+/// conversation while it refuses, naming the cure in the same breath (`/discard <id>`,
+/// `acp_adapter/gateway_server.py::_unknown_recovery`). The panel acknowledges the lost turn and asks for
+/// the pick again, so a restart costs neither the conversation nor the model that was chosen.
+pub struct Repair {
+    /// The lost turns the agent named, in the order it named them.
+    discards: std::collections::VecDeque<String>,
+    /// The model that was asked for, and is asked again once the turns are acknowledged.
+    model: Option<String>,
+}
+
+/// The lost turns a piece of the agent's own text names: `/discard <id>`, once for each.
+///
+/// The sentence is Hermes's own — "Send `/discard <id>` here (or `hermes sessions discard <session>` in a
+/// terminal), then continue" — so the id stands behind the command, wrapped in backticks, and an id that
+/// follows in its own word is read too.
+pub fn discards_named(text: &str) -> Vec<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut ids: Vec<String> = Vec::new();
+    for (index, word) in words.iter().enumerate() {
+        if !word.contains("/discard") {
+            continue;
+        }
+        let inline: String = word
+            .split("/discard")
+            .nth(1)
+            .unwrap_or_default()
+            .chars()
+            .filter(|letter| letter.is_ascii_hexdigit())
+            .collect();
+        let id = if inline.len() >= 32 {
+            inline
+        } else {
+            words
+                .get(index + 1)
+                .map(|next| {
+                    next.chars()
+                        .filter(|letter| letter.is_ascii_hexdigit())
+                        .collect::<String>()
+                })
+                .unwrap_or_default()
+        };
+        if id.len() == 32 && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 /// What the worker tells the panel.
 enum Reply {
     /// The session is up: its id, and whether it was picked up from an earlier run.
@@ -293,6 +345,9 @@ struct Worker {
     replies: Receiver<Reply>,
 }
 
+/// How far back in the conversation the sentence about a lost turn is looked for.
+const LOOK_BACK_FOR_LOST_TURNS: usize = 12;
+
 /// Whether what was typed is the panel's own `/stop`.
 ///
 /// The panel answers to one word of its own, and it is written the way a person writes it: any
@@ -331,6 +386,10 @@ pub struct AgentState {
     pub wants_copy: bool,
     /// Whose focus the copy took, so the caret a person was typing at can be given it back.
     pub refocus: Option<egui::Id>,
+    /// The model asked for and not yet agreed to: what is asked again after a turn is acknowledged.
+    pub model_asked: Option<String>,
+    /// Turns the agent lost when it restarted, and the model pick waiting behind them.
+    repair: Option<Repair>,
     /// When the clipboard was asked for the words egui has selected, while the answer is still on its way.
     ///
     /// The answer is a *later* frame's event: a copy asked for when the button comes up is copied on the
@@ -552,6 +611,8 @@ impl Default for AgentState {
             drawn_at: None,
             wants_copy: false,
             refocus: None,
+            model_asked: None,
+            repair: None,
             wanting_copy_text: None,
             copied: None,
             card_rect: None,
@@ -1304,12 +1365,84 @@ impl AgentState {
             self.status = "start the agent first".to_owned();
             return;
         };
+        // Kept until the agent agrees: a pick on a conversation whose turn was lost when the agent
+        // restarted is refused, and the asking has to happen again after the lost turn is acknowledged.
+        self.model_asked = Some(model.to_owned());
         if worker
             .commands
             .send(Command::Model(model.to_owned()))
             .is_err()
         {
             self.status = "the agent is gone".to_owned();
+        }
+    }
+
+    /// Acknowledges a turn the agent lost when it restarted, if that is what it has just said.
+    ///
+    /// Only the agent's own sentence carries the ids, so the last lines of the conversation are read: the
+    /// panel has nothing else to go on, and the ids are what `/discard` takes.
+    fn repair_a_lost_turn(&mut self) {
+        let mut discards = std::collections::VecDeque::new();
+        for line in self.transcript.iter().rev().take(LOOK_BACK_FOR_LOST_TURNS) {
+            let text = match line {
+                Line::Agent(text) | Line::Note(text) | Line::Notice { text, .. } => text,
+                _ => continue,
+            };
+            if !text.contains("unknown_execution") {
+                continue;
+            }
+            for id in discards_named(text) {
+                if !discards.contains(&id) {
+                    discards.push_back(id);
+                }
+            }
+        }
+        if discards.is_empty() {
+            return;
+        }
+        self.transcript.push(Line::Note(
+            "this conversation lost a turn when the agent restarted; acknowledging it so the \
+             conversation can be used again"
+                .to_owned(),
+        ));
+        self.repair = Some(Repair {
+            discards,
+            model: self.model_asked.clone(),
+        });
+        self.step_repair();
+    }
+
+    /// One step of the repair: the next lost turn acknowledged, or the model asked for again.
+    fn step_repair(&mut self) {
+        let Some(repair) = self.repair.as_mut() else {
+            return;
+        };
+        let Some(worker) = &self.worker else {
+            self.repair = None;
+            return;
+        };
+        if let Some(id) = repair.discards.pop_front() {
+            if worker
+                .commands
+                .send(Command::Prompt(format!("/discard {id}")))
+                .is_err()
+            {
+                self.repair = None;
+                self.status = "the agent is gone".to_owned();
+                return;
+            }
+            // The acknowledgement is a turn of the agent's own: it says nothing, and the panel waits for
+            // its end the way it waits for any other (`AgentEvent::Finished` calls this again).
+            self.busy = true;
+            self.started = Some(Instant::now());
+            self.took = None;
+            self.status = "acknowledging a turn lost when the agent restarted".to_owned();
+            return;
+        }
+        let model = repair.model.take();
+        self.repair = None;
+        if let Some(model) = model {
+            self.set_model(&model);
         }
     }
 
@@ -1913,6 +2046,8 @@ impl AgentState {
                         self.input = queued;
                         self.send();
                     }
+                    // A repair runs one turn per lost turn, and the pick goes after the last of them.
+                    self.step_repair();
                 }
                 AgentEvent::Closed => {
                     self.took = self.started.take().map(|started| started.elapsed());
@@ -1927,6 +2062,9 @@ impl AgentState {
                     self.transcript.push(Line::Note(error.clone()));
                     self.busy = false;
                     self.status = error;
+                    // A refusal on a conversation that lost a turn is not the end of the person's pick:
+                    // the agent names the cure while it refuses, and the panel carries it out.
+                    self.repair_a_lost_turn();
                 }
             },
         }
@@ -2451,6 +2589,31 @@ mod grouping_tests {
             the_panel_asked_for_it(&ctx),
             "the window was not asked for a frame, so an event of the agent waits for the person"
         );
+    }
+
+    #[test]
+    fn the_lost_turns_are_read_out_of_the_agents_own_sentence() {
+        // Hermes's words, verbatim (`acp_adapter/gateway_server.py::_unknown_recovery`): the id stands
+        // behind the command in backticks, and the second id of a session is named the same way.
+        let sentence = "unknown_execution: do not resend accepted input; a turn in this session was \
+                        lost when the gateway restarted and its outcome is unknown (your input is \
+                        accepted and kept). Send `/discard f663a7ac266646a3b8c3b4d1ef7b4a96` and \
+                        `/discard a51fc25c29b84882b65c369cef54fa01` here (or `hermes sessions discard \
+                        local-c897fe53` in a terminal), then continue.";
+        assert_eq!(
+            discards_named(sentence),
+            vec![
+                "f663a7ac266646a3b8c3b4d1ef7b4a96".to_owned(),
+                "a51fc25c29b84882b65c369cef54fa01".to_owned(),
+            ],
+            "the lost turns were not read out of the sentence"
+        );
+        // A sentence about something else names nothing — including one that mentions the word only.
+        assert!(discards_named("the session is busy; switch models while it is idle").is_empty());
+        // The same id twice in one sentence is one turn.
+        let twice = "Send `/discard f663a7ac266646a3b8c3b4d1ef7b4a96` here, or \
+                     `/discard f663a7ac266646a3b8c3b4d1ef7b4a96` there";
+        assert_eq!(discards_named(twice).len(), 1);
     }
 
     #[test]
