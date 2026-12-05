@@ -180,6 +180,46 @@ fn a_person_can_pick_out_their_own_words_in_the_conversation() {
 }
 
 #[test]
+fn the_board_of_tabs_stands_one_point_inside_the_band_of_menus() {
+    // The band of menus takes the whole width of the window and the board of tabs sits one point inside
+    // it: a wider margin reads as empty window around the panels, and four points did read that way.
+    // The board is read where it is laid out (`app::draw` leaves its rectangle for the checks) because
+    // the dock paints its own background and its rectangle is in no shape.
+    let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+    gui.settle();
+
+    let menus_fill = crate::ui::theme::menu_fill(gui.app().state.config.theme);
+    let mut menus: Option<egui::Rect> = None;
+    for clipped in &gui.harness.output().shapes {
+        if let egui::Shape::Rect(shape) = &clipped.shape {
+            // The band is long and thin; the board of tabs under it is the same colour in the dark
+            // theme, and its height is what tells them apart.
+            if shape.fill == menus_fill && shape.rect.width() > 300.0 && shape.rect.height() < 40.0
+            {
+                menus = Some(menus.map_or(shape.rect, |seen| seen.union(shape.rect)));
+            }
+        }
+    }
+    let menus = menus.expect("the band of menus was not painted");
+    let board = gui
+        .harness
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("dock_start")))
+        .expect("the board of tabs was not laid out");
+
+    assert!(
+        (board.left() - menus.left() - 1.0).abs() <= 0.51,
+        "the board stands {:.1} points from the band of menus on the left",
+        board.left() - menus.left()
+    );
+    assert!(
+        (menus.right() - board.right() - 1.0).abs() <= 0.51,
+        "the board stands {:.1} points from the band of menus on the right",
+        menus.right() - board.right()
+    );
+}
+
+#[test]
 fn the_palette_opens_by_its_key_and_does_what_is_picked() {
     // `Ctrl+Shift+P` is the door a standard editor has, and what it offers is the window's own table
     // of commands: a palette that holds some of them is a palette a person learns not to trust.
@@ -645,9 +685,9 @@ fn a_click_in_the_editor_puts_the_caret_there() {
 
     // The editor is the large area to the right of the tree; the click is aimed
     // at the first character, wherever the rows above the text put it.
-    // (310, 100) is on the first line of this window: the rows above the text
+    // (306, 100) is on the first line of this window: the rows above the text
     // (tab strip, the Preview row when it is drawn) decide where it is.
-    let pos = egui::pos2(310.0, 100.0);
+    let pos = egui::pos2(306.0, 100.0);
     gui.harness.event(egui::Event::PointerMoved(pos));
     gui.harness.event(egui::Event::PointerButton {
         pos,
@@ -721,9 +761,9 @@ fn the_editor_warms_the_server_as_soon_as_a_file_is_on_screen() {
 #[test]
 fn typing_changes_the_buffer_and_marks_it_modified() {
     let mut gui = Gui::new(&[("a.rs", "one\ntwo\n")], Some("a.rs"));
-    // (310, 100) is on the first line of this window: the rows above the text
+    // (306, 100) is on the first line of this window: the rows above the text
     // (tab strip, the Preview row when it is drawn) decide where it is.
-    let pos = egui::pos2(310.0, 100.0);
+    let pos = egui::pos2(306.0, 100.0);
     click_at(&mut gui.harness, pos);
     gui.settle();
 
@@ -1408,9 +1448,9 @@ mod closing_the_window {
 
     fn dirty_window() -> Gui {
         let mut gui = Gui::new(&[("a.rs", "one\ntwo\n")], Some("a.rs"));
-        // (310, 100) is on the first line of this window: the rows above the text
+        // (306, 100) is on the first line of this window: the rows above the text
         // (tab strip, the Preview row when it is drawn) decide where it is.
-        let pos = egui::pos2(310.0, 100.0);
+        let pos = egui::pos2(306.0, 100.0);
         click_at(&mut gui.harness, pos);
         gui.settle();
         gui.harness.event(egui::Event::Text("X".to_owned()));
@@ -1547,9 +1587,9 @@ mod navigation_by_mouse {
         let mut gui = Gui::new(&[("notes.txt", "alpha\nbeta\n")], Some("notes.txt"));
         gui.settle();
 
-        // (310, 100) is on the first line of this window: the rows above the text
+        // (306, 100) is on the first line of this window: the rows above the text
         // (tab strip, the Preview row when it is drawn) decide where it is.
-        let pos = egui::pos2(310.0, 100.0);
+        let pos = egui::pos2(306.0, 100.0);
         ctrl_click_at(&mut gui.harness, pos);
 
         assert_eq!(
@@ -1564,9 +1604,9 @@ mod navigation_by_mouse {
         let mut gui = Gui::new(&[("notes.txt", "alpha\nbeta\n")], Some("notes.txt"));
         gui.settle();
 
-        // (310, 100) is on the first line of this window: the rows above the text
+        // (306, 100) is on the first line of this window: the rows above the text
         // (tab strip, the Preview row when it is drawn) decide where it is.
-        let pos = egui::pos2(310.0, 100.0);
+        let pos = egui::pos2(306.0, 100.0);
         click_at(&mut gui.harness, pos);
         gui.settle();
 
@@ -1897,9 +1937,9 @@ mod blink {
     #[test]
     fn the_caret_blinks_and_comes_back() {
         let mut gui = Gui::new(&[("a.rs", "hello\n")], Some("a.rs"));
-        // (310, 100) is on the first line of this window: the rows above the text
+        // (306, 100) is on the first line of this window: the rows above the text
         // (tab strip, the Preview row when it is drawn) decide where it is.
-        let pos = egui::pos2(310.0, 100.0);
+        let pos = egui::pos2(306.0, 100.0);
         click_at(&mut gui.harness, pos);
         gui.settle();
         assert!(caret_lit(&gui), "the caret is dark right after a click");
@@ -1920,9 +1960,9 @@ mod blink {
     #[test]
     fn typing_lights_the_caret_again() {
         let mut gui = Gui::new(&[("a.rs", "hello\n")], Some("a.rs"));
-        // (310, 100) is on the first line of this window: the rows above the text
+        // (306, 100) is on the first line of this window: the rows above the text
         // (tab strip, the Preview row when it is drawn) decide where it is.
-        let pos = egui::pos2(310.0, 100.0);
+        let pos = egui::pos2(306.0, 100.0);
         click_at(&mut gui.harness, pos);
         gui.settle();
         advance(&mut gui, 0.7);
@@ -1942,9 +1982,9 @@ mod blink {
     #[test]
     fn a_dark_caret_is_not_drawn() {
         let mut gui = Gui::new(&[("a.rs", "hello\n")], Some("a.rs"));
-        // (310, 100) is on the first line of this window: the rows above the text
+        // (306, 100) is on the first line of this window: the rows above the text
         // (tab strip, the Preview row when it is drawn) decide where it is.
-        let pos = egui::pos2(310.0, 100.0);
+        let pos = egui::pos2(306.0, 100.0);
         click_at(&mut gui.harness, pos);
         gui.settle();
         advance(&mut gui, 0.7);
@@ -1970,9 +2010,9 @@ mod blink_repaints {
     #[test]
     fn a_still_caret_asks_for_the_next_frame() {
         let mut gui = Gui::new(&[("a.rs", "hello\n")], Some("a.rs"));
-        // (310, 100) is on the first line of this window: the rows above the text
+        // (306, 100) is on the first line of this window: the rows above the text
         // (tab strip, the Preview row when it is drawn) decide where it is.
-        let pos = egui::pos2(310.0, 100.0);
+        let pos = egui::pos2(306.0, 100.0);
         click_at(&mut gui.harness, pos);
         gui.settle();
         // Nothing moved in the last frame, so only the blink can want a repaint.

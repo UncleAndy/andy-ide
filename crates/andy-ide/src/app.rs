@@ -352,10 +352,10 @@ impl App {
         // The sizes, once per frame and in one place: egui's own are smaller than a desktop's.
         ui.ctx().all_styles_mut(crate::ui::theme::metrics);
 
-        // Around the whole dock the central panel keeps eight points of margin on every side; four is
-        // enough to hold it off the window's edge without the band of empty space a person reads as the
-        // panel not filling the window.
-        let frame = egui::Frame::central_panel(ui.style()).inner_margin(4);
+        // The band between the window's edge and the panel that holds the tabs is one point: the tab
+        // body keeps its own margin for the text, and a margin here only shows as empty window that a
+        // person reads as the panel not filling it (eight points did, then four).
+        let frame = egui::Frame::central_panel(ui.style()).inner_margin(1);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             // The theme is read before the state is borrowed: the dock is given its colours, and
             // the viewer holds the state for the rest of the panel.
@@ -370,6 +370,14 @@ impl App {
             // holds the text off the border.
             let mut style = crate::ui::theme::dock_style(ui.style().as_ref(), theme);
             style.tab.tab_body.inner_margin.bottom = 0;
+            // For the checks that watch where the board of tabs sits: the dock paints its own
+            // background, so its rectangle is not among the shapes a check can read.
+            #[cfg(test)]
+            {
+                let room = ui.available_rect_before_wrap();
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(egui::Id::new("dock_start"), room));
+            }
             DockArea::new(&mut self.dock)
                 .style(style)
                 .show_inside(ui, &mut viewer);
