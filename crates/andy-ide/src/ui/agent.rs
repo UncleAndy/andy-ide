@@ -9,6 +9,16 @@ use crate::state::AppState;
 use ide_agents::{AgentCommand, Model};
 
 /// The panel.
+/// Which frame's copy belongs to the conversation rather than to the text in another panel.
+///
+/// `Event::Copy` is one event for the whole window, and every widget that can copy answers it. The
+/// editor answered with the line under its caret, so words picked out of a conversation sometimes
+/// came out as a line of code. Whoever asks for a copy says so here, and the editor leaves that
+/// frame's copy to them.
+pub fn copy_claim(frame: u64) -> egui::Id {
+    egui::Id::new(("the conversation's copy", frame))
+}
+
 pub fn panel(ui: &mut Ui, state: &mut AppState) {
     // Where the panel was drawn, for the tests that point at it.
     // Where the panel was drawn, for the tests that point at it. The agent itself is worked by
@@ -35,8 +45,26 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     // galleys it hit-tests with, so what it copies and what a person sees picked out cannot disagree. The
     // panel's own reading of a drag could — it rebuilt the words' layout to find the character under the
     // pointer, and a rebuilt layout is not the one on screen. The panel only hands the event on.
+    // The focus the copy borrowed last frame, given back: the copy event is gone by now, so a text
+    // edit can have the keyboard again without taking the words with it.
+    if let Some(focused) = state.agent.refocus.take() {
+        ui.memory_mut(|memory| memory.request_focus(focused));
+    }
     if state.agent.wants_copy {
         state.agent.wants_copy = false;
+        // `Event::Copy` is one event for the whole window, and everything that can copy answers it: the
+        // editor answered with the line the caret stood on — no selection needed — so a copy of words
+        // picked out of a conversation sometimes came out as that line instead, or as more words than
+        // were picked out. The claim says which frame the copy belongs to this panel (`ui::editor` reads
+        // it and leaves the event alone); the focus goes to nobody, because egui's own text edits answer
+        // only while they hold it; and it comes back on the next frame, so a caret stays where it was.
+        let frame = ui.ctx().cumulative_frame_nr();
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(copy_claim(frame), true));
+        if let Some(focused) = ui.memory(|memory| memory.focused()) {
+            ui.memory_mut(|memory| memory.surrender_focus(focused));
+            state.agent.refocus = Some(focused);
+        }
         ui.ctx()
             .input_mut(|input| input.events.push(egui::Event::Copy));
     }

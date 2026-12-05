@@ -634,17 +634,26 @@ pub(super) fn bold_label_in(ui: &mut Ui, text: &str, fill: bool, colour: egui::C
         .painter()
         .layout(text.to_owned(), font, colour, ui.available_width());
     let wanted = galley.size();
-    let size = if fill {
-        egui::vec2(ui.available_width(), wanted.y)
+    // A `Label` is the only thing egui's own text selection can read: the words a person typed
+    // themselves were painted by hand, so a drag over their own request picked nothing out and
+    // `Ctrl+C` copied whatever was left in the selection. The label draws the words once; the second
+    // pass below thickens them, and being paint it takes no part in the selection.
+    let label = egui::Label::new(galley.clone()).selectable(true);
+    let response = if fill {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), wanted.y),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| ui.add(label),
+        )
+        .inner
     } else {
-        wanted
+        ui.add(label)
     };
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
-    ui.painter().galley(rect.left_top(), galley.clone(), colour);
-    ui.painter()
-        .galley(rect.left_top() + egui::vec2(THICKEN, 0.0), galley, colour);
+    ui.painter().galley(
+        response.rect.left_top() + egui::vec2(THICKEN, 0.0),
+        galley,
+        colour,
+    );
 }
 
 /// Whether a cell is plain words: a heading is set in bold, which the renderer cannot draw,

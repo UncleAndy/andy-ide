@@ -329,6 +329,8 @@ pub struct AgentState {
     /// Set when the person asked to copy from the panel: the window turns the shortcut
     /// into the copy event egui's own text selection listens for.
     pub wants_copy: bool,
+    /// Whose focus the copy took, so the caret a person was typing at can be given it back.
+    pub refocus: Option<egui::Id>,
     /// When the clipboard was asked for the words egui has selected, while the answer is still on its way.
     ///
     /// The answer is a *later* frame's event: a copy asked for when the button comes up is copied on the
@@ -549,6 +551,7 @@ impl Default for AgentState {
             wants_focus: false,
             drawn_at: None,
             wants_copy: false,
+            refocus: None,
             wanting_copy_text: None,
             copied: None,
             card_rect: None,

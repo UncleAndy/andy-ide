@@ -108,6 +108,78 @@ impl Gui {
 }
 
 #[test]
+fn a_person_can_pick_out_their_own_words_in_the_conversation() {
+    // The request used to be painted by hand — a galley and two passes to thicken it — and egui's own
+    // selection cannot read a picture: a drag over what a person typed picked nothing out, and `Ctrl+C`
+    // copied whatever had been selected before.
+    let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+    gui.settle();
+    let asked = "say the whole sentence please";
+    gui.app_mut()
+        .state
+        .agent
+        .transcript
+        .push(crate::agent::Line::You(asked.to_owned()));
+    gui.harness
+        .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+    gui.settle();
+
+    let row = gui
+        .harness
+        .query_by_label(asked)
+        .expect("the request is not on screen as its own words")
+        .rect();
+    // A drag over part of the line, and the button let go over it: the panel copies on the release.
+    let start = egui::pos2(row.left() + 6.0, row.center().y);
+    gui.harness.drag_at(start);
+    gui.harness
+        .event(egui::Event::PointerMoved(start + egui::vec2(60.0, 0.0)));
+    gui.settle();
+    gui.harness.drop_at(start + egui::vec2(60.0, 0.0));
+
+    // The copy lives in the output of the frame that made it: the panel asks for a copy on the
+    // release, egui takes the words up at the beginning of the next frame, and a frame after that has
+    // already run over the command.
+    let mut copied: Option<String> = None;
+    for _ in 0..4 {
+        gui.harness.step();
+        let commands: Vec<String> = gui
+            .harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        if !commands.is_empty() {
+            // `Event::Copy` is one event for the whole window: the editor answered it too, with the
+            // line under its caret (`one` in the file open beside the conversation), and the last copy
+            // is the one the clipboard keeps. One copy is the whole point of the claim.
+            assert_eq!(
+                commands.len(),
+                1,
+                "more than one copy came out of one hand: {commands:?}"
+            );
+            copied = commands.into_iter().next();
+            break;
+        }
+    }
+    let copied = copied.unwrap_or_else(|| {
+        panic!(
+            "nothing was copied out of the person's own words; the panel holds {:?}",
+            gui.app().state.agent.transcript
+        )
+    });
+    assert!(
+        asked.contains(copied.trim()) && !copied.trim().is_empty(),
+        "what was copied is not part of the words picked out: {copied:?}"
+    );
+}
+
+#[test]
 fn the_palette_opens_by_its_key_and_does_what_is_picked() {
     // `Ctrl+Shift+P` is the door a standard editor has, and what it offers is the window's own table
     // of commands: a palette that holds some of them is a palette a person learns not to trust.
@@ -5220,6 +5292,71 @@ mod the_git_panel {
         git(root, &["config", "user.email", "test@example.com"]);
         git(root, &["add", "-A"]);
         git(root, &["commit", "-q", "-m", message]);
+    }
+
+    #[test]
+    fn a_push_reaches_the_remote_and_the_panel_takes_the_answer_by_itself() {
+        // The panel is what takes the answer of a network command: it polls it once a frame
+        // (`GitState::refresh`). A window nobody touches draws no frames at all, so a push that
+        // finished while the pointer stood still sat with the old list until the mouse was moved over
+        // the panel — hence the repaint the panel asks for while a command is out.
+        let mut gui = managed(&[("a.txt", "one\n")], Some("a.txt"));
+        let root = gui._project.path().to_path_buf();
+        // The words a command printed, for the two questions the remote answers.
+        let said = |at: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(at)
+                .output()
+                .expect("git ran");
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        // A remote of this test's own: two of these run at once, and a name next to the project would
+        // be the same name for both.
+        let remotes = tempfile::tempdir().unwrap();
+        let bare = remotes.path().join("remote.git");
+        said(
+            remotes.path(),
+            &["init", "--bare", "-q", bare.to_str().unwrap()],
+        );
+        said(&root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        said(&root, &["push", "-q", "-u", "origin", "HEAD"]);
+        // A commit the remote has not seen, so the push has something to do.
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        commit_all(&root, "second");
+        // The panel is drawn only while it is the tab in front, and it is what polls the answer.
+        show_panel(&mut gui);
+        gui.app_mut().state.git.refresh(true);
+        gui.settle();
+
+        gui.app_mut().state.git.push();
+        assert!(
+            gui.app().state.git.network_busy.is_some(),
+            "the push never left"
+        );
+        // No pointer and no key: only the frames the window draws by itself.
+        for _ in 0..400 {
+            if gui.app().state.git.network_busy.is_none() {
+                break;
+            }
+            gui.harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            gui.app().state.git.network_busy.is_none(),
+            "the answer of the push was never taken up"
+        );
+        gui.settle();
+        assert_eq!(
+            said(&root, &["rev-parse", "HEAD"]),
+            said(&bare, &["rev-parse", "--verify", "refs/heads/main"]),
+            "the remote does not stand where the push left it"
+        );
     }
 
     /// `Alt+9`, the way a user opens the panel.

@@ -1315,7 +1315,18 @@ fn handle_input(ui: &mut Ui, buffer: &mut EditorBuffer) -> (bool, bool) {
                 buffer.insert_text(&text);
                 changed = true;
             }
-            Event::Copy => copy_to_clipboard(ui, buffer),
+            // The conversation's copy is the conversation's: `Event::Copy` is one event for the
+            // whole window, and this panel answered it with the line under the caret.
+            Event::Copy => {
+                let frame = ui.ctx().cumulative_frame_nr();
+                let claimed = ui.ctx().data(|data| {
+                    data.get_temp::<bool>(crate::ui::agent::copy_claim(frame))
+                        .unwrap_or(false)
+                });
+                if !claimed {
+                    copy_to_clipboard(ui, buffer);
+                }
+            }
             Event::Cut => changed |= cut_to_clipboard(ui, buffer),
             Event::Key {
                 key,
