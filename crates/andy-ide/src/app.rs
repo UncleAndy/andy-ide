@@ -352,6 +352,17 @@ impl App {
         // The sizes, once per frame and in one place: egui's own are smaller than a desktop's.
         ui.ctx().all_styles_mut(crate::ui::theme::metrics);
 
+        // A network command of the git panel is answered once a frame, and the frames come from the
+        // window: the panel polls only while it is the tab in front, so a push started in `Git` and
+        // finished while the person read `History` — or the editor — sat there with the old list until
+        // the mouse was moved. The window polls for as long as a command is out, wherever the person is
+        // looking, and asks for the frames that make the polling happen.
+        if self.state.git.network_busy.is_some() {
+            self.state.git.refresh(false);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+
         // The band between the window's edge and the panel that holds the tabs is one point: the tab
         // body keeps its own margin for the text, and a margin here only shows as empty window that a
         // person reads as the panel not filling it (eight points did, then four).

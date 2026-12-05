@@ -1511,20 +1511,24 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                     .id_salt(("thinking", index))
                                     .default_open(false)
                                     .show(ui, |ui| {
-                                        ui.weak(thought);
+                                        chrome(ui, egui::RichText::new(thought.as_str()).weak());
                                     });
                             }
                             Line::Tool(text) => {
-                                ui.weak(format!("  ↳ {text}"));
+                                chrome(ui, egui::RichText::new(format!("  ↳ {text}")).weak());
                             }
                             Line::Note(text) => {
-                                ui.colored_label(egui::Color32::from_rgb(200, 120, 90), text);
+                                chrome(
+                                    ui,
+                                    egui::RichText::new(text.as_str())
+                                        .color(egui::Color32::from_rgb(200, 120, 90)),
+                                );
                             }
                             Line::Notice { kind, text } => {
                                 // A service row of the conversation: the weak aside the panel gives
                                 // the business of the agent, with the kind of the row under the
                                 // pointer. Never a block, because it is not the words of the person.
-                                ui.weak(format!("  ↳ {text}"))
+                                chrome(ui, egui::RichText::new(format!("  ↳ {text}")).weak())
                                     .on_hover_text(format!("service row: {kind}"));
                             }
                         }
@@ -1541,6 +1545,16 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
             state.agent.transcript_extent = (shown.content_size, shown.inner_rect.size());
         }
     }
+}
+
+/// A row of the panel's own: drawn, read, and not part of what a hand can pick out.
+///
+/// The words of the conversation are the person's and the agent's. A drag that goes past an answer — a
+/// hand a line further than it meant — must not carry the panel's own rows with it: the note a stopped
+/// answer leaves, a tool's receipt, a service row. A copy that held a line nobody selected read as a
+/// panel that copied the wrong thing, and the rows after an answer are exactly where a hand overshoots.
+fn chrome(ui: &mut Ui, text: egui::RichText) -> egui::Response {
+    ui.add(egui::Label::new(text).selectable(false))
 }
 
 /// The permission question, when the agent is waiting on one.

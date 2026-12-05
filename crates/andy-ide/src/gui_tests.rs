@@ -108,6 +108,81 @@ impl Gui {
 }
 
 #[test]
+fn a_hand_that_goes_past_an_answer_copies_no_row_of_the_panels_own() {
+    // A drag a line further than the words it meant took the panel's own rows with it — the note a
+    // stopped answer leaves, a tool's receipt, a service row — and a copied answer ended in a line
+    // nobody selected. What a hand may pick out is the conversation's words: the person's and the
+    // agent's.
+    let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+    gui.settle();
+    gui.app_mut()
+        .state
+        .agent
+        .transcript
+        .push(crate::agent::Line::Agent("ALPHA one two three".to_owned()));
+    gui.app_mut()
+        .state
+        .agent
+        .transcript
+        .push(crate::agent::Line::Note(
+            "answer stopped, and the command it was running".to_owned(),
+        ));
+    gui.harness
+        .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+    gui.settle();
+
+    let answer = gui
+        .harness
+        .query_by_label_contains("ALPHA one two three")
+        .expect("the answer is not on screen")
+        .rect();
+    let note = gui
+        .harness
+        .query_by_label_contains("answer stopped")
+        .expect("the note is not on screen")
+        .rect();
+    // From inside the answer, and down past it onto the row that follows.
+    let from = egui::pos2(answer.left() + 10.0, answer.center().y);
+    let to = egui::pos2(note.left() + 60.0, note.center().y);
+    gui.harness.drag_at(from);
+    gui.harness.event(egui::Event::PointerMoved(to));
+    gui.settle();
+    gui.harness.drop_at(to);
+
+    let mut copied: Option<String> = None;
+    for _ in 0..4 {
+        gui.harness.step();
+        let commands: Vec<String> = gui
+            .harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        if !commands.is_empty() {
+            assert_eq!(
+                commands.len(),
+                1,
+                "more than one copy came out of one hand: {commands:?}"
+            );
+            copied = commands.into_iter().next();
+            break;
+        }
+    }
+    let copied = copied.expect("nothing was copied at all");
+    // The whole of what was copied has to be the answer's own words: a drag into the row after it
+    // used to bring "answer sto" — a piece of a sentence nobody selected — along.
+    assert!(
+        "ALPHA one two three".contains(copied.trim_end()),
+        "the copy is not part of the answer's words: {copied:?}"
+    );
+}
+
+#[test]
 fn a_person_can_pick_out_their_own_words_in_the_conversation() {
     // The request used to be painted by hand — a galley and two passes to thicken it — and egui's own
     // selection cannot read a picture: a drag over what a person typed picked nothing out, and `Ctrl+C`
@@ -5369,24 +5444,46 @@ mod the_git_panel {
         // A commit the remote has not seen, so the push has something to do.
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
         commit_all(&root, "second");
-        // The panel is drawn only while it is the tab in front, and it is what polls the answer.
+        // The panel is drawn only while it is the tab in front, and while it is drawn it is what polls
+        // the answer — so the push is made with the panel put away, which is the state a person is in
+        // when the answer has to come on its own.
         show_panel(&mut gui);
         gui.app_mut().state.git.refresh(true);
         gui.settle();
+        {
+            let app = gui.app_mut();
+            crate::app::hide_panel(&mut app.dock, &mut app.state, crate::ui::Tab::Git);
+        }
+        gui.settle();
+        assert!(
+            !gui.app().state.git.commits.is_empty(),
+            "the commits were never read, so nothing about frames is being checked"
+        );
 
         gui.app_mut().state.git.push();
         assert!(
             gui.app().state.git.network_busy.is_some(),
             "the push never left"
         );
-        // No pointer and no key: only the frames the window draws by itself.
+        // No pointer and no key: a frame happens only when the window itself asks for one, which is
+        // the whole of what the fix is — a window nobody touches draws nothing, and the panel polls
+        // only in the frames it is given.
+        let mut frames = 0;
         for _ in 0..400 {
             if gui.app().state.git.network_busy.is_none() {
                 break;
             }
+            if !gui.harness.ctx.has_requested_repaint() {
+                break;
+            }
             gui.harness.step();
+            frames += 1;
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        assert!(
+            frames > 0,
+            "the window asked for no frame while the push was out, so the answer waits for the mouse"
+        );
         assert!(
             gui.app().state.git.network_busy.is_none(),
             "the answer of the push was never taken up"
@@ -5396,6 +5493,21 @@ mod the_git_panel {
             said(&root, &["rev-parse", "HEAD"]),
             said(&bare, &["rev-parse", "--verify", "refs/heads/main"]),
             "the remote does not stand where the push left it"
+        );
+        // The list of commits the panel shows was read before the push: the head the remote has now
+        // stands at the top of it because the answer was taken, not because a hand moved over it.
+        let head = said(&root, &["rev-parse", "HEAD"]);
+        let top = gui
+            .app()
+            .state
+            .git
+            .commits
+            .first()
+            .map(|commit| commit.id.clone());
+        assert!(
+            top.as_deref()
+                .is_some_and(|id| id.starts_with(&head[..7]) || head.starts_with(id)),
+            "the list of commits behind HEAD was not read again: {top:?} against {head}"
         );
     }
 
