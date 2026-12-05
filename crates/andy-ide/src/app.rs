@@ -331,15 +331,26 @@ impl App {
         if let Some(root) = self.state.switch_asked.take() {
             self.switch_project(&root, now);
         }
-        egui::Panel::bottom("status_bar").show(ui, |ui| {
-            crate::ui::status::bar(ui, &self.state);
-        });
+        // The status bar is the one band of the window that is colour rather than paper, the way a
+        // desktop draws it: the accent blue under both themes, and the words on it in white.
+        egui::Panel::bottom("status_bar")
+            .frame(
+                egui::Frame::side_top_panel(ui.style())
+                    .fill(crate::ui::theme::STATUS)
+                    .stroke(egui::Stroke::NONE),
+            )
+            .show(ui, |ui| {
+                ui.visuals_mut().override_text_color = Some(crate::ui::theme::STATUS_TEXT);
+                crate::ui::status::bar(ui, &self.state);
+            });
 
         // The theme reaches both the widgets and the text area. The light theme is not egui's own:
         // its window, its panels and its editor would all be white, and a person cannot see where one
         // ends and the next begins (see `ui::theme`).
         ui.ctx()
             .set_visuals(crate::ui::theme::visuals(self.state.config.theme));
+        // The sizes, once per frame and in one place: egui's own are smaller than a desktop's.
+        ui.ctx().all_styles_mut(crate::ui::theme::metrics);
 
         // Around the whole dock the central panel keeps eight points of margin on every side; four is
         // enough to hold it off the window's edge without the band of empty space a person reads as the
