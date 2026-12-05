@@ -6,10 +6,10 @@ uploaded by hand.
 
 ## Before the tag
 
-1. **The version.** `version = "0.1.0"` stands in `[workspace.package]` of `Cargo.toml`, and every
-   crate takes it from there (`version.workspace = true`). The workflow reads that line and refuses
-   to build when the tag disagrees with it: a release named 0.1.0 whose window says 0.0.9 cannot be
-   made sense of later.
+1. **The version.** `version` stands in `[workspace.package]` of `Cargo.toml`, and every crate takes
+   it from there (`version.workspace = true`). The workflow reads that line and refuses to build when
+   the tag disagrees with it: a release named 0.1.0 whose window says 0.0.9 cannot be made sense of
+   later.
 2. **The notes.** `docs/release-notes/<version>.md` becomes the body of the release page. Without
    the file the page is a single heading with the version in it, which is a page nobody reads.
 3. **The changelog.** `CHANGELOG.md` gets a section for the version, with the date.

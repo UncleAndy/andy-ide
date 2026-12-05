@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "andy-ide"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "eframe",
@@ -2958,7 +2958,7 @@ dependencies = [
 
 [[package]]
 name = "ide-agents"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -2972,14 +2972,14 @@ dependencies = [
 
 [[package]]
 name = "ide-buffer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ropey",
 ]
 
 [[package]]
 name = "ide-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ignore",
@@ -2994,7 +2994,7 @@ dependencies = [
 
 [[package]]
 name = "ide-git"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "gix",
@@ -3005,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "ide-lsp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "lsp-types",
@@ -3017,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "ide-syntax"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "streaming-iterator",
@@ -3038,7 +3038,7 @@ dependencies = [
 
 [[package]]
 name = "ide-term"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "portable-pty",
