@@ -338,12 +338,18 @@ impl Session {
     /// Everything the screen holds, lines joined by `\n` and trailing blanks cut.
     pub fn contents(&self) -> String {
         let raw = self.with_screen(|screen| screen.contents());
+        trimmed(raw.lines().map(str::trim_end).collect())
+    }
+
+    /// The last `n` lines of everything the screen keeps (scrollback + screen),
+    /// trailing blanks cut, empty trailing lines dropped — the same trim as `contents()`.
+    pub fn tail_lines(&self, n: usize) -> String {
+        let raw = self.with_screen_scrolled(0, |screen| screen.contents());
         let lines: Vec<&str> = raw.lines().map(str::trim_end).collect();
-        let last = lines
-            .iter()
-            .rposition(|line| !line.is_empty())
-            .map_or(0, |index| index + 1);
-        lines[..last].join("\n")
+        let trimmed = trimmed(lines);
+        let all: Vec<&str> = trimmed.lines().collect();
+        let start = all.len().saturating_sub(n);
+        all[start..].join("\n")
     }
 
     /// Whether the child is still running.
@@ -367,6 +373,15 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// Lines joined by `\n`, trailing blanks cut and empty trailing lines dropped.
+fn trimmed(lines: Vec<&str>) -> String {
+    let last = lines
+        .iter()
+        .rposition(|line| !line.is_empty())
+        .map_or(0, |index| index + 1);
+    lines[..last].join("\n")
 }
 
 /// The bytes a key press turns into.
