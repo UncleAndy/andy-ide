@@ -341,11 +341,80 @@ impl Session {
         trimmed(raw.lines().map(str::trim_end).collect())
     }
 
-    /// The last `n` lines of everything the screen keeps (scrollback + screen),
+    /// Everything the terminal keeps: the whole scrollback plus the live screen,
+    /// lines joined by `\n` and trailing blanks cut.
+    ///
+    /// vt100's public API can only read the scrollback in screen-height chunks
+    /// (`visible_rows` is capped at the screen height), so the scrollback is
+    /// walked from the bottom up, one screenful at a time. Known limits: a
+    /// wrapped line that crosses a chunk boundary gains a spurious newline,
+    /// and the topmost partial chunk is read row-by-row (no wrap handling
+    /// within it).
+    fn full_contents(&self) -> String {
+        let mut parser = self
+            .parser
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (rows, cols) = parser.screen().size();
+        let rows = usize::from(rows.get());
+        let cols = cols.get();
+        let total = parser.screen().scrollback_len();
+
+        // The live screen first, while the offset is still 0.
+        parser.screen_mut().set_scrollback(0);
+        let live = parser.screen().contents();
+
+        // The scrollback from the bottom up, one screenful at a time: at
+        // offset `k * rows` the screen shows the `rows` scrollback lines
+        // just above the ones the previous offset showed.
+        let mut chunks: Vec<String> = Vec::new();
+        let mut offset = rows;
+        while offset <= total {
+            parser.screen_mut().set_scrollback(offset);
+            chunks.push(parser.screen().contents());
+            offset += rows;
+        }
+
+        // The topmost partial chunk, read row-by-row.
+        let top = if !total.is_multiple_of(rows) {
+            parser.screen_mut().set_scrollback(total);
+            parser
+                .screen()
+                .rows(0, cols)
+                .take(total % rows)
+                .collect::<Vec<String>>()
+                .join("\n")
+        } else {
+            String::new()
+        };
+
+        parser.screen_mut().set_scrollback(0);
+
+        // Oldest first: the top partial chunk, then the full chunks from the
+        // top down, then the live screen.
+        let mut all = String::new();
+        if !top.is_empty() {
+            all.push_str(&top);
+            all.push('\n');
+        }
+        for chunk in chunks.iter().rev() {
+            all.push_str(chunk);
+            all.push('\n');
+        }
+        all.push_str(&live);
+        all
+    }
+
+    /// The last `n` lines of everything the terminal keeps (scrollback + screen),
     /// trailing blanks cut, empty trailing lines dropped — the same trim as `contents()`.
+    ///
+    /// The whole scrollback is read through `full_contents`, so the answer is
+    /// not limited to the visible screen. Known limits: a wrapped line that
+    /// crosses a scrollback chunk boundary gains a spurious newline, and the
+    /// topmost partial chunk is read row-by-row (no wrap handling within it).
     pub fn tail_lines(&self, n: usize) -> String {
-        let raw = self.with_screen_scrolled(0, |screen| screen.contents());
-        let lines: Vec<&str> = raw.lines().map(str::trim_end).collect();
+        let all = self.full_contents();
+        let lines: Vec<&str> = all.lines().map(str::trim_end).collect();
         let trimmed = trimmed(lines);
         let all: Vec<&str> = trimmed.lines().collect();
         let start = all.len().saturating_sub(n);

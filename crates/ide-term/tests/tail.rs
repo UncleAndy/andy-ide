@@ -52,3 +52,61 @@ fn the_last_lines_of_the_screen_are_read_back() {
         session.contents()
     );
 }
+
+#[test]
+fn the_scrollback_is_read_beside_the_screen() {
+    let session = Session::spawn(
+        "sh",
+        &[
+            "-c".to_owned(),
+            "i=1; while [ $i -le 40 ]; do printf 'a%s\\n' \"$i\"; i=$((i+1)); done".to_owned(),
+        ],
+        80,
+        24,
+    )
+    .expect("a session starts");
+    wait_for_exit(&session);
+
+    let expected: Vec<String> = (1..=40).map(|i| format!("a{i}")).collect();
+    assert_eq!(
+        session.tail_lines(30),
+        expected[10..].join("\n"),
+        "the last 30 of 40 lines, scrollback included: {:?}",
+        session.contents()
+    );
+    assert_eq!(
+        session.tail_lines(100),
+        expected.join("\n"),
+        "more lines than there are clamps to everything: {:?}",
+        session.contents()
+    );
+}
+
+#[test]
+fn the_scrollback_is_walked_in_screenfuls() {
+    let session = Session::spawn(
+        "sh",
+        &[
+            "-c".to_owned(),
+            "i=1; while [ $i -le 100 ]; do printf 'a%s\\n' \"$i\"; i=$((i+1)); done".to_owned(),
+        ],
+        80,
+        24,
+    )
+    .expect("a session starts");
+    wait_for_exit(&session);
+
+    let expected: Vec<String> = (1..=100).map(|i| format!("a{i}")).collect();
+    assert_eq!(
+        session.tail_lines(30),
+        expected[70..].join("\n"),
+        "the last 30 of 100 lines, the scrollback walked in screenfuls: {:?}",
+        session.contents()
+    );
+    assert_eq!(
+        session.tail_lines(100),
+        expected.join("\n"),
+        "more lines than there are clamps to everything: {:?}",
+        session.contents()
+    );
+}
