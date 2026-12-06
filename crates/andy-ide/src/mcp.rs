@@ -34,8 +34,17 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 const DEFAULT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(172, 18, 0, 1));
 
 /// How long a request waits for the window's frame before the connection answers with an
-/// error of its own.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// error of its own. Generous because the window draws on demand: the answer comes with a
+/// frame, and a paused or busy window can take a moment to draw one.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often the connection asks for a frame while it waits.
+///
+/// One repaint request is not enough: a request that arrives while the window is already
+/// drawing is drained by the next frame, but the frame that is under way can have drained
+/// the queue just before the request was pushed, and an idle window has no other reason
+/// to draw. Asking again closes that gap (it was a real answer lost in a live check).
+const WAKE_EVERY: Duration = Duration::from_secs(1);
 
 /// The four tools: (name, description, input schema).
 static TOOLS: LazyLock<[(&str, &str, Value); 4]> = LazyLock::new(|| {
@@ -596,22 +605,37 @@ fn submit(
             params,
         });
     }
-    // The window is woken so the frame that answers the request is asked for: a request
-    // that arrives while the window is away has nobody to answer it.
-    if let Ok(wake) = wake.lock()
-        && let Some(change) = wake.as_ref()
-    {
-        change();
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        // The window is woken so the frame that answers the request is asked for: a request
+        // that arrives while the window is away has nobody to answer it. Asked again every
+        // `WAKE_EVERY` while waiting, because one ask can land in a frame that already
+        // drained the queue.
+        if let Ok(wake) = wake.lock()
+            && let Some(change) = wake.as_ref()
+        {
+            change();
+        }
+        let slice = Instant::now() + WAKE_EVERY;
+        if let Some(response) = wait_for_answer(id, shared, answered, slice) {
+            return response.result;
+        }
+        if Instant::now() >= deadline {
+            return Err("the window did not answer in time".to_owned());
+        }
     }
-    wait_for_answer(id, shared, answered).result
 }
 
-/// Waits for the window's frame to answer the request with this id.
+/// Waits up to `deadline` for the window's frame to answer the request with this id.
 ///
-/// The frame writes the answer and notifies; a request the window never answers (the
-/// window is gone, or the frame never came) times out so the client is not left hanging.
-fn wait_for_answer(id: u64, shared: &Arc<Mutex<Shared>>, answered: &Arc<Condvar>) -> Response {
-    let deadline = Instant::now() + ANSWER_TIMEOUT;
+/// The frame writes the answer and notifies; `None` means the wait ran out and the caller
+/// decides whether to ask for another frame or to give up.
+fn wait_for_answer(
+    id: u64,
+    shared: &Arc<Mutex<Shared>>,
+    answered: &Arc<Condvar>,
+    deadline: Instant,
+) -> Option<Response> {
     let mut shared = shared.lock().unwrap_or_else(|poison| poison.into_inner());
     loop {
         if let Some(index) = shared
@@ -619,27 +643,23 @@ fn wait_for_answer(id: u64, shared: &Arc<Mutex<Shared>>, answered: &Arc<Condvar>
             .iter()
             .position(|response| response.id == id)
         {
-            return shared
-                .responses
-                .remove(index)
-                .expect("the position was just found");
+            return Some(
+                shared
+                    .responses
+                    .remove(index)
+                    .expect("the position was just found"),
+            );
         }
         let now = Instant::now();
         if now >= deadline {
-            return Response {
-                id,
-                result: Err("the window did not answer in time".to_owned()),
-            };
+            return None;
         }
         let (guard, timeout) = answered
             .wait_timeout(shared, deadline - now)
             .unwrap_or_else(|poison| poison.into_inner());
         shared = guard;
         if timeout.timed_out() {
-            return Response {
-                id,
-                result: Err("the window did not answer in time".to_owned()),
-            };
+            return None;
         }
     }
 }
