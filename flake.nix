@@ -58,6 +58,10 @@
             ]);
           };
           cargoLock.lockFile = ./Cargo.lock;
+          # The title says which commit the window was made from, and the sandbox has no `.git`
+          # for `build.rs` to ask: the flake names it. A tree with uncommitted changes is named
+          # as such, so a build from a half-finished edit cannot pass for the commit it sits on.
+          ANDY_IDE_COMMIT = self.dirtyShortRev or self.shortRev or "unknown";
           # The checks of a windowed program need a window; the devshell is where they run.
           doCheck = false;
         };
