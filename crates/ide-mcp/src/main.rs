@@ -128,10 +128,21 @@ fn handle(msg: &Value, socket: &Path) -> Value {
                     );
                 }
             };
-            let arguments = params
+            let mut arguments = params
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            if matches!(ide_method, "tail_lines" | "tail_calls")
+                && let Err(message) = normalize_terminal_id(&mut arguments)
+            {
+                return response(
+                    id.unwrap_or(Value::Null),
+                    json!({
+                        "content": [{"type": "text", "text": message}],
+                        "isError": true,
+                    }),
+                );
+            }
             response(
                 id.unwrap_or(Value::Null),
                 call_ide(socket, ide_method, arguments),
@@ -156,6 +167,29 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
         "id": id,
         "error": {"code": code, "message": message},
     })
+}
+
+/// The MCP schema advertises `ide_terminal_id` as a string, but the IDE's
+/// socket protocol parses it as a number (`as_u64`). Convert the string form
+/// to the number before forwarding; a number passes through; a string that
+/// does not parse is an error the caller turns into `isError: true`.
+fn normalize_terminal_id(arguments: &mut Value) -> Result<(), String> {
+    let Some(id) = arguments.get_mut("ide_terminal_id") else {
+        return Ok(());
+    };
+    match id {
+        Value::Number(_) => Ok(()),
+        Value::String(text) => match text.parse::<u64>() {
+            Ok(number) => {
+                *id = json!(number);
+                Ok(())
+            }
+            Err(_) => Err(format!(
+                "ide_terminal_id must be a number, got the string {text:?}"
+            )),
+        },
+        other => Err(format!("ide_terminal_id must be a number, got {other}")),
+    }
 }
 
 /// Asks the IDE over its Unix socket and wraps the answer for `tools/call`.
@@ -399,6 +433,94 @@ mod tests {
         assert_eq!(answer["result"]["isError"], false);
         let text = answer["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("terminals"), "got {text:?}");
+    }
+
+    #[test]
+    fn a_string_terminal_id_is_forwarded_as_the_number_the_ide_expects() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("ipc.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(request["method"], "tail_lines");
+            assert_eq!(request["params"]["ide_terminal_id"], 3);
+            assert_eq!(request["params"]["lines"], 5);
+            writeln!(
+                stream,
+                r#"{{"id":1,"result":{{"text":"line one\nline two","truncated":false}}}}"#
+            )
+            .unwrap();
+        });
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "ide_terminal_tail_lines",
+                "arguments": {"ide_terminal_id": "3", "lines": 5},
+            },
+        });
+        let answer = handle(&message, &socket);
+        server.join().unwrap();
+        assert_eq!(answer["result"]["isError"], false);
+    }
+
+    #[test]
+    fn a_numeric_terminal_id_passes_through_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("ipc.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(request["method"], "tail_calls");
+            assert_eq!(request["params"]["ide_terminal_id"], 3);
+            assert_eq!(request["params"]["calls"], 5);
+            writeln!(
+                stream,
+                r#"{{"id":1,"result":{{"text":"line one\nline two","truncated":false}}}}"#
+            )
+            .unwrap();
+        });
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "ide_terminal_tail_calls",
+                "arguments": {"ide_terminal_id": 3, "calls": 5},
+            },
+        });
+        let answer = handle(&message, &socket);
+        server.join().unwrap();
+        assert_eq!(answer["result"]["isError"], false);
+    }
+
+    #[test]
+    fn an_unparseable_terminal_id_is_an_is_error_result() {
+        let socket = Path::new("/nonexistent");
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "ide_terminal_tail_lines",
+                "arguments": {"ide_terminal_id": "abc", "lines": 5},
+            },
+        });
+        let answer = handle(&message, socket);
+        assert_eq!(answer["result"]["isError"], true);
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("must be a number"), "got {text:?}");
     }
 
     #[test]
