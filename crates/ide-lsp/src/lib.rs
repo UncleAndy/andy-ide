@@ -9,7 +9,7 @@
 //! is invented here.
 
 pub mod client;
-pub mod framing;
+pub use ide_jsonrpc::framing;
 pub mod position;
 pub mod registry;
 pub mod rpc;
