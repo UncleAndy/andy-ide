@@ -420,20 +420,22 @@ line at a time, and the row under it does not move.
 Plan and state:
 [`.hermes/plans/2026-10-28_andy-ide-m5.md`](.hermes/plans/2026-10-28_andy-ide-m5.md).
 
-Milestone M7 (terminal state for the agent) is done: a separate MCP server,
-`ide-terminal`, answers the agent's questions about the terminals of the window — which
-are open, which is active, the last lines of a terminal, and the output since the
-Nth-last command that was entered. The window answers over a Unix socket in the
-project's `.andy-ide` directory, and the server is a static binary the window copies
-there, so the agent — which lives in a container of its own — reaches the terminals
-without a port or a password. The server is named to the agent when a session opens, in
-`session/new` and `session/load`, and the agent's tools gain `ide_terminal_list`,
-`ide_terminal_active`, `ide_terminal_tail_lines` and `ide_terminal_tail_calls`. A tail
-is read from the scrollback the terminal keeps, so the agent sees what a person sees:
-the last lines of the screen, or everything since the command that was entered.
+Milestone M7 (terminal state for the agent) is done: the window itself serves MCP as
+`ide-terminal`, answering the agent's questions about the terminals of the window —
+which are open, which is active, the last lines of a terminal, and the output since the
+Nth-last command that was entered. The endpoint is a streamable HTTP server inside the
+window, bound to the address the agent's container uses for the host — the bridge of the
+`hermes-net` network, or `ANDY_IDE_MCP_ADDR` — and it is named to the agent when a
+session opens, in `session/new` and `session/load`. There is no separate binary to copy
+and no socket in the project, so the agent, which lives in a container of its own,
+reaches the terminals without a published port or a password. The agent's tools gain
+`ide_terminal_list`, `ide_terminal_active`, `ide_terminal_tail_lines` and
+`ide_terminal_tail_calls`. A tail is read from the scrollback the terminal keeps, so the
+agent sees what a person sees: the last lines of the screen, or everything since the
+command that was entered.
 
 Plan and state:
-[`.hermes/plans/2026-12-06_andy-ide-mcp-server.md`](.hermes/plans/2026-12-06_andy-ide-mcp-server.md).
+[`.hermes/plans/2026-12-06_andy-ide-mcp-http.md`](.hermes/plans/2026-12-06_andy-ide-mcp-http.md).
 
 ## Crates
 

@@ -446,6 +446,7 @@ fn the_way_back_is_written_into_the_record() {
         PermissionPolicy::Ask,
         None,
         None,
+        None,
         Some(Arc::clone(&kept) as Arc<dyn Wire>),
     )
     .expect("the agent starts and answers the handshake");

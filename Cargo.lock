@@ -267,6 +267,7 @@ dependencies = [
  "ide-term",
  "image",
  "jiff",
+ "libc",
  "lsp-types",
  "notify-rust",
  "pulldown-cmark",
@@ -3022,15 +3023,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
-]
-
-[[package]]
-name = "ide-mcp"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

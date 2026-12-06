@@ -391,6 +391,7 @@ fn start_resumed(policy: PermissionPolicy, id: &str) -> (tempfile::TempDir, Sess
         Some(id.to_owned()),
         None,
         None,
+        None,
     )
     .expect("the agent started");
     (dir, session)
@@ -425,6 +426,7 @@ fn a_start_says_which_step_it_is_at() {
         dir.path(),
         PermissionPolicy::Deny,
         None,
+        None,
         Some(std::sync::Arc::clone(&progress)),
         None,
     )
@@ -456,6 +458,7 @@ fn everything_that_crossed_the_wire_is_written_down() {
         &stand_in(),
         dir.path(),
         PermissionPolicy::Deny,
+        None,
         None,
         None,
         Some(std::sync::Arc::clone(&wire) as std::sync::Arc<dyn Wire>),

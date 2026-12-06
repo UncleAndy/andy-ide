@@ -14,6 +14,13 @@ JSON-RPC MCP по `POST /mcp`, а `tools/call` отвечает тем же пу
 
 **Технологии:** Rust 2024, std (`TcpListener`, потоки, condvar), serde_json. Async-runtime по-прежнему нет.
 
+**Состояние на 06.12.2026:** задачи 1–5 выполнены (`crates/andy-ide/src/mcp.rs`, спека `http`, `ide-mcp` и
+статическая сборка удалены); `cargo fmt --check` и `cargo clippy --workspace --all-targets -D warnings` —
+чисто, 19 тестов модуля и 70 тестов `ide-agents` зелёные. Полный прогон: 684/685 в бинаре, единственный
+сбой — LSP-тайминг `real_highlight_tests::the_uses_of_a_type_are_found_in_the_file` (в одиночку проходит за
+0,27 с). Задача 6 (живой клиент mcp 2.3.0) требует сеанса с дисплеем: песочница Hermes без GPU (Xvfb падает
+на XKB, weston headless не даёт GL-поверхность wgpu). Команда для сеанса Andy — в `references/mcp-server.md`.
+
 ---
 
 ## 1. Почему сейчас «совсем плохо» (измерено 06.12.2026)
@@ -87,7 +94,7 @@ HTTP-листенер на `172.18.0.1:18999` ответил из контейн
 | `crates/andy-ide/src/ipc.rs` | удаляется; pump-механика переезжает в `mcp.rs` |
 | `crates/andy-ide/src/state.rs` | `ipc` → `mcp` |
 | `crates/andy-ide/src/app.rs` | старт сервера в `adopt_project` (idempotent), watch/pump в `draw` |
-| `crates/andy-ide/src/agent.rs` | `AgentState.mcp: Option<McpHttpInfo>`; передаётся в `ide_agents` |
+| `crates/andy-ide/src/agent.rs` | `AgentState.mcp: Option<String>` (URL); передаётся в `ide_agents` |
 | `crates/ide-agents/src/acp.rs` | спека `McpServerHttp`; удалить `ensure_server_binary` |
 | `crates/ide-mcp/` | удаляется целиком |
 | `Cargo.toml` (workspace) | − `crates/ide-mcp` |
@@ -124,14 +131,14 @@ HTTP-листенер на `172.18.0.1:18999` ответил из контейн
 - [ ] **Шаг 1:** тесты (сырой `TcpStream` на `127.0.0.1:0`, как в `ipc.rs`):
       `POST /mcp` с `initialize` → `200`, `Content-Type: application/json`, тело — JSON-RPC-ответ;
       `POST` нотификации (`notifications/initialized`) → `202`, пустое тело;
-      `GET /mcp` → `405`; чужой путь → `404`; неверный/отсутствующий `Authorization` → `401`;
-      `tools/call` → ответ из фейкового pump; тело без `Content-Length` → `411`.
+      `GET /mcp` → `405`; чужой путь → `404`; тело не JSON → `400`; тело без `Content-Length` → `411`;
+      `tools/call` → ответ из фейкового pump; два вызова — каждый со своим ответом (id).
 - [ ] **Шаг 2:** прогнать — красные.
 - [ ] **Шаг 3:** реализовать:
   - `pub struct McpServer { addr: SocketAddr, token: String, shared: Arc<Mutex<Shared>>, thread: Option<JoinHandle<()>> }`;
   - `Shared` — как в `ipc.rs`: `pending: VecDeque<Ask>`, `responses: HashMap<u64, Value>`, condvar, wake
     (`Change`); `pump(&Terminal)` — прежний (drain → `answer_ipc` → ответ по id);
-  - `start(bind: IpAddr) -> Result<Self>`: bind `bind:0`, токен — 32 hex из `/dev/urandom`; поток accept;
+  - `start_on(host: IpAddr) -> Result<Self>`: bind `host:0`; поток accept;
     на соединение: строка запроса + заголовки (до пустой строки), проверка `Authorization: Bearer <token>`,
     тело по `Content-Length`; `handle`; ответ `Connection: close` и закрыть (keep-alive не нужен: клиент
     откроет новое соединение);
@@ -148,13 +155,12 @@ HTTP-листенер на `172.18.0.1:18999` ответил из контейн
 - [ ] **Шаг 1:** тесты: headless-кадр (как в существующих тестах окна) — запрос в `pending` → `draw` →
       ответ в `responses`; `Drop` останавливает поток.
 - [ ] **Шаг 2:** `state.rs`: `pub mcp: Option<crate::mcp::McpServer>` (вместо `ipc`).
-- [ ] **Шаг 3:** `app.rs`: в `adopt_project` — если `state.mcp.is_none()`, стартовать `McpServer::start(bind)`;
-      bind: `ANDY_IDE_MCP_ADDR` (host часть; default `172.18.0.1`), при ошибке bind — `0.0.0.0`;
-      удалить старый блок старта `IpcServer` (app.rs:118–130); в `draw` — `mcp.watch(ui.ctx())` и
-      `mcp.pump(&self.state.terminal)` вместо `ipc.watch`/`ipc.pump` (app.rs:262, 336).
-- [ ] **Шаг 4:** `agent.rs`: `AgentState.mcp: Option<McpHttpInfo>`; в `adopt_project` —
-      `state.agent.mcp = state.mcp.as_ref().map(McpServer::info)`; `AgentState::start()` передаёт его в
-      `ide_agents` (см. задачу 4); при старте агента без сервера — пустой `mcp_servers` и предупреждение.
+- [ ] **Шаг 3:** `app.rs`: `pub fn serve_mcp(&mut self)` — старт `McpServer::start()`, запись в
+      `state.mcp`/`state.agent.mcp`; вызывает `main()` перед первым кадром (не `adopt_project`: сервер
+      живёт с окном, не с проектом); старый блок `IpcServer` удалён; в `draw` — `mcp.watch(ui.ctx())` и
+      `mcp.pump(&self.state.terminal)`.
+- [ ] **Шаг 4:** `agent.rs`: `AgentState.mcp: Option<String>` (URL); `work` получает его и передаёт в
+      `Session::start_with` (задача 4); без сервера — пустой `mcp_servers`.
 - [ ] **Шаг 5:** прогнать тесты окна (`cargo test -p andy-ide --bin andy-ide`).
 - [ ] **Шаг 6:** коммит `feat(andy-ide): serve the MCP endpoint from the window`.
 
@@ -235,19 +241,18 @@ asyncio.run(main())
       агент вызывает инструменты, ответ содержит живые данные (`echo two`).
 - [ ] **Шаг 4:** ворота (fmt/clippy/test) — зелёные; коммит.
 
-## 7. Открытые вопросы
+## 7. Принятые решения (Andy, 06.12.2026)
 
-1. **Адрес хоста в спеке.** Варианты: (a) env `ANDY_IDE_MCP_ADDR` (default `172.18.0.1`) — одна строка,
-   явно, но устаревает при пересоздании сети с другой подсетью; (b) скан интерфейсов — взять IPv4
-   первого `br-*`/`docker0` — самоконфигурируется, но +`libc` и «первый мост» может оказаться не
-   `hermes-net`. **Рекомендация:** (a) с fallback (b) и bind на найденный адрес; проверка reachability —
-   `connect` окна на свой же `url` (мост открыт, проверено). **Не блокирует** старт.
-2. **Токен.** (a) обязательный `Authorization: Bearer` на запуск — страховка при bind `0.0.0.0`;
-   (b) без токена, bind только на адрес моста — LAN не видит. **Рекомендация:** (b) как граница,
-   (a) как страховка при падении bind на `0.0.0.0`. **Не блокирует.**
-3. **Судьба stdio-пути.** Удалить `crates/ide-mcp` сразу (меньше кода, риск нулевой — HTTP проверяется
-   живой задачей 6) или оставить до её зелёного. **Рекомендация:** удалить сразу (задачи 5–6 идут
-   последними, откат — git). **Не блокирует.**
+1. **Адрес хоста** — env `ANDY_IDE_MCP_ADDR`, default `172.18.0.1`; при неудачном bind — скан docker-мостов
+   (`getifaddrs`, имена `br-*`/`docker0`) и bind на первый, который сел; лог называет адрес. Ветки
+   «bind `0.0.0.0`» нет: такой URL контейнеру негоден, а без токена это ещё и LAN.
+2. **Токен не нужен** — заголовков авторизации нет; граница — bind на адрес моста, LAN эндпоинт не видит.
+3. **`ide-mcp` удалён сразу** — крейт, статическая сборка во flake и копия бинаря в проект ушли вместе со
+   stdio-схемой; откат — git.
+
+Отклонения от первой редакции плана: сервер стартует в `App::serve_mcp`, который вызывает `main()`, а не в
+`adopt_project` (сервер живёт с окном, не с проектом); при неудаче bind сервер не поднимается и окно пишет
+предупреждение — вместо bind `0.0.0.0`.
 
 ## 8. Риски
 
@@ -269,3 +274,4 @@ asyncio.run(main())
   вообще другой.
 - Задачи 5, 6, 7, 8 старого плана (сокет, `ide-mcp`, копия бинаря, статическая сборка) — заменены
   задачами 1–5 этого плана.
+- Отклонения, принятые при исполнении: старт в `App::serve_mcp` из `main()`, без ветки `0.0.0.0`, без токена.

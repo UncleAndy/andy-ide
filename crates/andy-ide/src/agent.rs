@@ -361,6 +361,9 @@ fn is_stop_command(text: &str) -> bool {
 pub struct AgentState {
     /// The agents `agents.toml` lists.
     pub registry: Registry,
+    /// The MCP endpoint the agent is given when a conversation opens: this window's own
+    /// server, whose URL never depends on the project.
+    pub mcp: Option<String>,
     /// The agent the panel is talking to, by name.
     pub chosen: Option<String>,
     /// What has been said so far.
@@ -600,6 +603,7 @@ impl Default for AgentState {
     fn default() -> Self {
         Self {
             registry: Registry::default(),
+            mcp: None,
             chosen: None,
             transcript: Vec::new(),
             input: String::new(),
@@ -886,6 +890,7 @@ impl AgentState {
         let (commands, jobs) = channel();
         let (answers, replies) = channel();
         let waker = self.waker.clone();
+        let mcp = self.mcp.clone();
         let telling = Telling {
             desk: Arc::clone(&self.notifier),
             looking: Arc::clone(&self.looking),
@@ -898,6 +903,7 @@ impl AgentState {
                     spec,
                     root,
                     resume,
+                    mcp,
                     progress,
                     jobs,
                     Replies {
@@ -2170,10 +2176,12 @@ fn asking_for(event: &AgentEvent) -> Option<(crate::notify::Want, String)> {
 }
 
 /// The worker: owns the session, so the panel never waits for one.
+#[allow(clippy::too_many_arguments)]
 fn work(
     spec: ide_agents::AgentSpec,
     root: PathBuf,
     resume: Option<String>,
+    mcp: Option<String>,
     progress: Arc<Mutex<String>>,
     commands: Receiver<Command>,
     replies: Replies,
@@ -2189,6 +2197,7 @@ fn work(
         &root,
         PermissionPolicy::Ask,
         resume,
+        mcp,
         Some(progress),
         Some(wire),
     ) {

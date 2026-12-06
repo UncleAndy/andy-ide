@@ -7,9 +7,9 @@ mod editor;
 mod git;
 #[cfg(test)]
 mod gui_tests;
-mod ipc;
 mod log;
 mod lsp;
+mod mcp;
 mod notify;
 mod rename;
 mod state;
@@ -213,11 +213,11 @@ fn main() -> eframe::Result<()> {
         "Andy IDE",
         options,
         Box::new(move |_cc| {
-            Ok(Box::new(app::App::new(
-                project.clone(),
-                args.file.clone(),
-                lock,
-            )))
+            let mut app = app::App::new(project.clone(), args.file.clone(), lock);
+            // The agent's MCP endpoint lives with the window, not with the project: it is
+            // started once, here, so a move between projects keeps the same URL.
+            app.serve_mcp();
+            Ok(Box::new(app))
         }),
     )
 }

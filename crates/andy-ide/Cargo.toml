@@ -16,6 +16,8 @@ ide-syntax = { path = "../ide-syntax" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The docker-bridge address scan: `getifaddrs` has no std equivalent.
+libc = "0.2"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 eframe = "0.36.2"

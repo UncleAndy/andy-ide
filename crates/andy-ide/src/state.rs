@@ -366,9 +366,9 @@ pub struct AppState {
     pub git: crate::git::GitState,
     /// The conversation with an agent, and the worker that owns it.
     pub agent: crate::agent::AgentState,
-    /// The Unix-socket server that answers terminal-state requests in this window's
-    /// own frame. None until a project is open.
-    pub ipc: Option<crate::ipc::IpcServer>,
+    /// The MCP server the agent talks to: a streamable HTTP endpoint on the docker
+    /// bridge, answering in this window's own frame. None until a real launch starts it.
+    pub mcp: Option<crate::mcp::McpServer>,
     /// The language server of the project, once one has been needed.
     pub lsp: Option<crate::lsp::LanguageService>,
     /// Server name for the status bar, or why there is none.
@@ -499,7 +499,7 @@ impl AppState {
             terminal: crate::ui::terminal::Terminal::new(),
             git: crate::git::GitState::default(),
             agent: crate::agent::AgentState::default(),
-            ipc: None,
+            mcp: None,
             lsp: None,
             lsp_status: String::new(),
             last_autosave: 0.0,
