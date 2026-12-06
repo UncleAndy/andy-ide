@@ -18,8 +18,11 @@ JSON-RPC MCP по `POST /mcp`, а `tools/call` отвечает тем же пу
 статическая сборка удалены); `cargo fmt --check` и `cargo clippy --workspace --all-targets -D warnings` —
 чисто, 19 тестов модуля и 70 тестов `ide-agents` зелёные. Полный прогон: 684/685 в бинаре, единственный
 сбой — LSP-тайминг `real_highlight_tests::the_uses_of_a_type_are_found_in_the_file` (в одиночку проходит за
-0,27 с). Задача 6 (живой клиент mcp 2.3.0) требует сеанса с дисплеем: песочница Hermes без GPU (Xvfb падает
-на XKB, weston headless не даёт GL-поверхность wgpu). Команда для сеанса Andy — в `references/mcp-server.md`.
+0,27 с). Живая проверка поймала ошибку порядка: сервер стартовал после `adopt_project`, и агент «на
+дежурстве» открывал сессию без `mcp_servers` (инструментов не было) — исправлено: старт и привязка в
+`App::new` до `adopt_project`. Задача 6 (живой клиент mcp 2.3.0 против окна) требует сеанса с дисплеем:
+песочница Hermes без GPU (Xvfb падает на XKB, weston headless не даёт GL-поверхность wgpu) и без `/bin/sh`
+для `xkbcomp`. Команда для сеанса Andy — в `references/mcp-server.md`.
 
 ---
 
@@ -155,10 +158,10 @@ HTTP-листенер на `172.18.0.1:18999` ответил из контейн
 - [ ] **Шаг 1:** тесты: headless-кадр (как в существующих тестах окна) — запрос в `pending` → `draw` →
       ответ в `responses`; `Drop` останавливает поток.
 - [ ] **Шаг 2:** `state.rs`: `pub mcp: Option<crate::mcp::McpServer>` (вместо `ipc`).
-- [ ] **Шаг 3:** `app.rs`: `pub fn serve_mcp(&mut self)` — старт `McpServer::start()`, запись в
-      `state.mcp`/`state.agent.mcp`; вызывает `main()` перед первым кадром (не `adopt_project`: сервер
-      живёт с окном, не с проектом); старый блок `IpcServer` удалён; в `draw` — `mcp.watch(ui.ctx())` и
-      `mcp.pump(&self.state.terminal)`.
+- [ ] **Шаг 3:** `app.rs`: `App::new` стартует `McpServer::start()` и передаёт его в
+      `with_config_dir_and_lock`, где сервер привязывается к `state.mcp`/`state.agent.mcp` **до**
+      `adopt_project` (иначе агент «на дежурстве» открывает сессию без `mcp_servers`); в `draw` —
+      `mcp.watch(ui.ctx())` и `mcp.pump(&self.state.terminal)`.
 - [ ] **Шаг 4:** `agent.rs`: `AgentState.mcp: Option<String>` (URL); `work` получает его и передаёт в
       `Session::start_with` (задача 4); без сервера — пустой `mcp_servers`.
 - [ ] **Шаг 5:** прогнать тесты окна (`cargo test -p andy-ide --bin andy-ide`).
@@ -250,9 +253,10 @@ asyncio.run(main())
 3. **`ide-mcp` удалён сразу** — крейт, статическая сборка во flake и копия бинаря в проект ушли вместе со
    stdio-схемой; откат — git.
 
-Отклонения от первой редакции плана: сервер стартует в `App::serve_mcp`, который вызывает `main()`, а не в
-`adopt_project` (сервер живёт с окном, не с проектом); при неудаче bind сервер не поднимается и окно пишет
-предупреждение — вместо bind `0.0.0.0`.
+Отклонения от первой редакции плана: сервер стартует в `App::new` и привязывается **до** `adopt_project` —
+там запускается агент «на дежурстве», и URL нужен ему в момент старта (первая редакция стартовала сервер
+после привязки проекта, и живая проверка поймала сессию без инструментов); при неудаче bind сервер не
+поднимается и окно пишет предупреждение — вместо bind `0.0.0.0`.
 
 ## 8. Риски
 

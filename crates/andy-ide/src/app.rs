@@ -41,7 +41,17 @@ impl App {
         file: Option<PathBuf>,
         lock: Option<ide_core::ProjectLock>,
     ) -> Self {
-        Self::with_config_dir_and_lock(crate::state::config_dir(), project, file, lock)
+        // The MCP server is started before the project is put in front: an agent on duty
+        // starts with the project, and it has to be handed the endpoint at that moment.
+        // A start that came first opened its conversation with no terminal tools.
+        let mcp = match crate::mcp::McpServer::start() {
+            Ok(server) => Some(server),
+            Err(error) => {
+                tracing::warn!("cannot start the MCP server: {error}");
+                None
+            }
+        };
+        Self::with_config_dir_and_lock(crate::state::config_dir(), project, file, lock, mcp)
     }
 
     /// Same as [`App::new`] with an explicit configuration directory and no launch behind it.
@@ -53,15 +63,21 @@ impl App {
         project: Option<PathBuf>,
         file: Option<PathBuf>,
     ) -> Self {
-        Self::with_config_dir_and_lock(config_dir, project, file, None)
+        Self::with_config_dir_and_lock(config_dir, project, file, None, None)
     }
 
-    /// Same, with the lock taken by the launch.
+    /// Same, with the lock taken by the launch and the MCP server it started.
+    ///
+    /// The server is attached before the project is put in front: the agent the project
+    /// keeps on duty is started there, and it is handed the endpoint as the URL of its
+    /// conversation. A window with no server (the bridge address could not be bound) hands
+    /// the agent none, and the agent simply has no terminal tools.
     pub fn with_config_dir_and_lock(
         config_dir: PathBuf,
         project: Option<PathBuf>,
         file: Option<PathBuf>,
         lock: Option<ide_core::ProjectLock>,
+        mcp: Option<crate::mcp::McpServer>,
     ) -> Self {
         let state = AppState::with_config_dir_and_lock(config_dir, project, file, lock);
         let mut app = Self {
@@ -72,6 +88,11 @@ impl App {
             layout_serialized_at: 0.0,
             notifier: std::sync::Arc::new(crate::notify::System),
         };
+        if let Some(server) = mcp {
+            tracing::info!(address = %server.url(), "the MCP server is serving");
+            app.state.agent.mcp = Some(server.url());
+            app.state.mcp = Some(server);
+        }
         // A launch is a project put in front, the same errand as a move through the `Project`
         // menu: what the project keeps of the window comes back the same way in both.
         app.adopt_project();
@@ -115,24 +136,6 @@ impl App {
             .unwrap_or_else(default_layout);
         complete(&mut self.dock, &self.state.hidden);
         self.put_the_agent_on_duty();
-    }
-
-    /// Starts the MCP server the agent talks to.
-    ///
-    /// A real launch calls this once, before the first frame: the endpoint lives with the
-    /// window, not with the project in front, so a move between projects keeps the same
-    /// URL and the agent is never told about a new one. A window that cannot bind the
-    /// bridge address has no MCP server and says so in the log — the agent then simply has
-    /// no terminal tools, and everything else in the panel still works.
-    pub fn serve_mcp(&mut self) {
-        match crate::mcp::McpServer::start() {
-            Ok(server) => {
-                tracing::info!(address = %server.url(), "the MCP server is serving");
-                self.state.agent.mcp = Some(server.url());
-                self.state.mcp = Some(server);
-            }
-            Err(error) => tracing::warn!("cannot start the MCP server: {error}"),
-        }
     }
 
     /// Opens the agent the project had on duty, if the project still names one it can start.
