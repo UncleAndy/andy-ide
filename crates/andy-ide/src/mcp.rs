@@ -688,6 +688,39 @@ mod tests {
     }
 
     #[test]
+    fn two_windows_get_two_endpoints() {
+        // Every window starts its own server on a port the kernel picks, and each window
+        // hands its agent its own URL: two projects never answer for each other, and no
+        // window has to know that another exists.
+        let first = McpServer::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the first window");
+        let second =
+            McpServer::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the second window");
+        assert_ne!(
+            first.url(),
+            second.url(),
+            "two windows must not share an endpoint"
+        );
+        for server in [&first, &second] {
+            let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), server.port);
+            let (status, body) = post(
+                address,
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
+            );
+            assert_eq!(
+                status,
+                "HTTP/1.1 200 OK",
+                "{} answered {status}",
+                server.url()
+            );
+            assert!(
+                body.contains("ide-terminal"),
+                "{} answered {body:?}",
+                server.url()
+            );
+        }
+    }
+
+    #[test]
     fn initialize_negotiates_the_protocol_version() {
         let ask = |_: &str, _: Value| -> Result<Value, String> { Ok(json!({})) };
         for (requested, expected) in [
