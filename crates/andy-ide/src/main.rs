@@ -7,6 +7,7 @@ mod editor;
 mod git;
 #[cfg(test)]
 mod gui_tests;
+mod ipc;
 mod log;
 mod lsp;
 mod notify;

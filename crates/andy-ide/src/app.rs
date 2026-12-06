@@ -115,6 +115,19 @@ impl App {
             .unwrap_or_else(default_layout);
         complete(&mut self.dock, &self.state.hidden);
         self.put_the_agent_on_duty();
+        // The window answers terminal-state requests over a Unix socket in the project's
+        // `.andy-ide/`: the server is started when the project is put in front, and the
+        // one of the project being left is dropped with the move, its socket file with it.
+        self.state.ipc = match self.state.project.as_ref() {
+            Some(project) => match crate::ipc::IpcServer::start(project.root()) {
+                Ok(server) => Some(server),
+                Err(error) => {
+                    tracing::warn!("cannot start the ipc server: {error}");
+                    None
+                }
+            },
+            None => None,
+        };
     }
 
     /// Opens the agent the project had on duty, if the project still names one it can start.
@@ -243,6 +256,12 @@ impl App {
         // The worker is given a door into this window: an event that arrives while the window
         // is away has nobody to read it, and the frame that would read it may never come.
         self.state.agent.waker.watch(ui.ctx());
+        // The IPC server's listener thread wakes the window the same way: a request that
+        // arrives while the window is away has nobody to answer it, and the frame that
+        // would answer it may never come.
+        if let Some(ipc) = &self.state.ipc {
+            ipc.watch(ui.ctx());
+        }
         // Whether the panel is on screen this frame is the panel's own business to say, exactly as the
         // terminal does below: a flag that is only ever set true would let a panel behind another tab
         // claim the copy chord for a place it does not occupy.
@@ -310,6 +329,17 @@ impl App {
         // duty when the window closed) used to sit unanswered, its restored conversation and
         // its replies waiting in the queue for a panel nobody had asked to see.
         self.state.agent.pump();
+        // The IPC requests are answered in the window's own frame, the way the git panel
+        // takes its network answers: the listener thread only wakes the window, and the
+        // frame that drains the queue writes the answer. While requests are still waiting,
+        // the frame asks for the next one, or an idle window would leave them unanswered.
+        if let Some(ipc) = &mut self.state.ipc {
+            ipc.pump(&self.state.terminal);
+            if ipc.pending() > 0 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
 
         // The menu band is a step darker than the panels under it, the way a window's own menu
         // strip stands off its client area.
