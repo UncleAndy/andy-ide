@@ -96,6 +96,10 @@
             rustfmt
             rust-analyzer
             git
+            # `nix develop` hands the shell its own bash, and stdenv's build has no readline: a
+            # terminal opened from a program started here would print the prompt's `\[` markers
+            # and lose history and arrows. The interactive build is what a terminal wants.
+            bashInteractive
             # Measuring the coverage the technical requirements ask for. `llvm` is heavy, and it
             # is here because its version has to match the LLVM the compiler was built on.
             cargo-llvm-cov
@@ -115,6 +119,9 @@
             # because the versions have to match.
             export LLVM_COV="${pkgs.llvmPackages.llvm}/bin/llvm-cov"
             export LLVM_PROFDATA="${pkgs.llvmPackages.llvm}/bin/llvm-profdata"
+            # The terminal panel opens `$SHELL`, and a program started from this shell inherits
+            # the one above: point it at the build that can draw a prompt and keep history.
+            export SHELL="${pkgs.bashInteractive}/bin/bash"
           '';
         };
       });
