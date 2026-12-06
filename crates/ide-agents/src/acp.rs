@@ -1430,7 +1430,8 @@ fn fill_models(state: &mut SessionState) {
 struct NewSessionRaw {
     /// The directory the conversation is opened in.
     cwd: PathBuf,
-    /// Servers this client brings: none — the agent's own tools are the ones it has.
+    /// Servers this client brings: the `ide-terminal` MCP server, which answers
+    /// the agent's questions about the window's terminals.
     mcp_servers: Vec<serde_json::Value>,
     /// What this window says about itself when it opens a conversation.
     #[serde(rename = "_meta")]
@@ -1448,8 +1449,70 @@ struct LoadSessionRaw {
     session_id: String,
     /// The directory it is picked up in.
     cwd: PathBuf,
-    /// Servers this client brings: none, as when a conversation is opened.
+    /// Servers this client brings: the `ide-terminal` MCP server, as when a conversation is opened.
     mcp_servers: Vec<serde_json::Value>,
+}
+
+/// The MCP server this window brings to a conversation: a stdio server named
+/// `ide-terminal` that answers the agent's questions about the IDE's terminals
+/// over the project's socket.
+///
+/// The command is the copy in the project's `.andy-ide/bin/` — the only place
+/// the agent's container can see — so the binary is placed there first.
+pub fn mcp_server_spec(cwd: &Path) -> Result<serde_json::Value, anyhow::Error> {
+    let command = ensure_server_binary(cwd)?;
+    Ok(serde_json::json!({
+        "type": "stdio",
+        "name": "ide-terminal",
+        "command": command,
+        "args": [cwd.join(".andy-ide").join("ipc.sock")],
+        "env": [],
+    }))
+}
+
+/// Places the MCP server binary where the agent's container can run it:
+/// `<cwd>/.andy-ide/bin/ide-mcp`, copied from `ANDY_IDE_MCP_SERVER` when set
+/// and from beside the running window otherwise. Copied only when missing or
+/// when the source is newer or a different size; returns the destination.
+fn ensure_server_binary(cwd: &Path) -> Result<PathBuf, anyhow::Error> {
+    let source = match std::env::var_os("ANDY_IDE_MCP_SERVER") {
+        Some(path) => PathBuf::from(path),
+        None => std::env::current_exe()
+            .context("the running window's executable")?
+            .parent()
+            .context("the running window's directory")?
+            .join("ide-mcp"),
+    };
+    let dest_dir = cwd.join(".andy-ide").join("bin");
+    let dest = dest_dir.join("ide-mcp");
+    let stale = match std::fs::metadata(&dest) {
+        Ok(dest_meta) => {
+            let source_meta = std::fs::metadata(&source)
+                .with_context(|| format!("the MCP server binary {source:?}"))?;
+            source_meta.len() != dest_meta.len()
+                || source_meta.modified().ok() > dest_meta.modified().ok()
+        }
+        Err(_) => true,
+    };
+    if stale {
+        std::fs::create_dir_all(&dest_dir)?;
+        std::fs::copy(&source, &dest)
+            .with_context(|| format!("copying the MCP server binary to {dest:?}"))?;
+    }
+    Ok(dest)
+}
+
+/// The MCP servers this window brings to a conversation: the `ide-terminal`
+/// server, or none when its binary cannot be placed — a failed copy must not
+/// break opening a session.
+fn mcp_servers(cwd: &Path) -> Vec<serde_json::Value> {
+    match mcp_server_spec(cwd) {
+        Ok(spec) => vec![spec],
+        Err(error) => {
+            tracing::warn!("no ide-terminal MCP server for {cwd:?}: {error:#}");
+            Vec::new()
+        }
+    }
 }
 
 /// A fresh conversation, opened with the words this window has always used.
@@ -1457,15 +1520,19 @@ struct LoadSessionRaw {
 /// The note is not decoration: this window serves neither `fs/*` nor `terminal/*`, and an agent that is not
 /// told works on the wrong machine — its own terminal is where its project is. Both halves of that promise
 /// are asked after (`conversation.rs`): the capabilities in the handshake, and this note beside the directory.
+/// The window's own terminals are offered through the `ide-terminal` MCP server it registers here.
 fn fresh_conversation(cwd: &Path) -> NewSessionRaw {
     NewSessionRaw {
         cwd: cwd.to_path_buf(),
-        mcp_servers: Vec::new(),
+        mcp_servers: mcp_servers(cwd),
         meta: serde_json::json!({
             "client": "andy-ide",
             "fileAccess": "terminal",
             "note": "Files are not read or written for you by this client: use your own \
-                     terminal for every file operation, in the cwd above."
+                     terminal for every file operation, in the cwd above. The state of the \
+                     IDE's own terminals is served by the ide-terminal MCP server: \
+                     ide_terminal_list, ide_terminal_active, ide_terminal_tail_lines, \
+                     ide_terminal_tail_calls."
         }),
     }
 }
@@ -1475,7 +1542,7 @@ fn kept_conversation(cwd: &Path, session: &str) -> LoadSessionRaw {
     LoadSessionRaw {
         session_id: session.to_owned(),
         cwd: cwd.to_path_buf(),
-        mcp_servers: Vec::new(),
+        mcp_servers: mcp_servers(cwd),
     }
 }
 
@@ -1655,4 +1722,160 @@ fn kind_of(update: &SessionUpdate) -> String {
         _ => "an update of a kind this panel does not know",
     };
     word.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tests that read or write `ANDY_IDE_MCP_SERVER` share one lock: the
+    /// variable is process-global and the tests run in parallel.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The binary beside the running window, made to exist for the test and
+    /// removed afterwards, so the copy has a source to copy from.
+    fn window_binary() -> (PathBuf, bool) {
+        let path = std::env::current_exe()
+            .expect("the test binary")
+            .parent()
+            .expect("a parent directory")
+            .join("ide-mcp");
+        let made = if path.exists() {
+            false
+        } else {
+            std::fs::write(&path, b"the window's ide-mcp").expect("the fake binary");
+            true
+        };
+        (path, made)
+    }
+
+    #[test]
+    fn the_spec_names_the_server_beside_the_window() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        // SAFETY: the env lock is held, so no other test reads the variable.
+        unsafe { std::env::remove_var("ANDY_IDE_MCP_SERVER") };
+        let (source, made) = window_binary();
+        let dir = tempfile::tempdir().expect("a project");
+
+        let spec = mcp_server_spec(dir.path()).expect("the spec");
+        assert_eq!(spec["type"], "stdio");
+        assert_eq!(spec["name"], "ide-terminal");
+        assert_eq!(spec["env"], serde_json::json!([]));
+        assert_eq!(
+            spec["command"],
+            serde_json::json!(dir.path().join(".andy-ide").join("bin").join("ide-mcp"))
+        );
+        assert_eq!(
+            spec["args"],
+            serde_json::json!([dir.path().join(".andy-ide").join("ipc.sock")])
+        );
+        // The copy came from beside the window: the same bytes as the source.
+        let copied = std::fs::read(dir.path().join(".andy-ide").join("bin").join("ide-mcp"))
+            .expect("the copy");
+        assert_eq!(copied, std::fs::read(&source).expect("the source"));
+        if made {
+            let _ = std::fs::remove_file(&source);
+        }
+    }
+
+    #[test]
+    fn the_env_var_names_the_server_binary() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        let dir = tempfile::tempdir().expect("a project");
+        let source = dir.path().join("my-ide-mcp");
+        std::fs::write(&source, b"the static binary").expect("the source");
+        // SAFETY: the env lock is held, so no other test reads the variable.
+        unsafe { std::env::set_var("ANDY_IDE_MCP_SERVER", &source) };
+
+        let spec = mcp_server_spec(dir.path()).expect("the spec");
+        // The command is the copy in the project — the only place the agent's
+        // container can see — and the copy came from the named source.
+        assert_eq!(
+            spec["command"],
+            serde_json::json!(dir.path().join(".andy-ide").join("bin").join("ide-mcp"))
+        );
+        // The copy in the project is the same bytes as the named source.
+        let copied = std::fs::read(dir.path().join(".andy-ide").join("bin").join("ide-mcp"))
+            .expect("the copy");
+        assert_eq!(copied, b"the static binary");
+        // SAFETY: the env lock is held, so no other test reads the variable.
+        unsafe { std::env::remove_var("ANDY_IDE_MCP_SERVER") };
+    }
+
+    #[test]
+    fn the_binary_is_copied_into_the_project_once() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        let dir = tempfile::tempdir().expect("a project");
+        let source = dir.path().join("my-ide-mcp");
+        std::fs::write(&source, b"the static binary").expect("the source");
+        // SAFETY: the env lock is held, so no other test reads the variable.
+        unsafe { std::env::set_var("ANDY_IDE_MCP_SERVER", &source) };
+
+        let dest = dir.path().join(".andy-ide").join("bin").join("ide-mcp");
+        let first = ensure_server_binary(dir.path()).expect("the first copy");
+        assert_eq!(first, dest);
+        assert_eq!(
+            std::fs::read(&dest).expect("the copy"),
+            b"the static binary"
+        );
+        let (size, mtime) = {
+            let meta = std::fs::metadata(&dest).expect("the copy's metadata");
+            (meta.len(), meta.modified().expect("the copy's mtime"))
+        };
+
+        // A second call must not rewrite: the copy keeps its size and mtime.
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let second = ensure_server_binary(dir.path()).expect("the second call");
+        assert_eq!(second, dest);
+        let meta = std::fs::metadata(&dest).expect("the copy's metadata");
+        assert_eq!(meta.len(), size, "the second call rewrote the copy");
+        assert_eq!(
+            meta.modified().expect("the copy's mtime"),
+            mtime,
+            "the second call rewrote the copy"
+        );
+        // SAFETY: the env lock is held, so no other test reads the variable.
+        unsafe { std::env::remove_var("ANDY_IDE_MCP_SERVER") };
+    }
+
+    #[test]
+    fn a_conversation_carries_the_server_spec() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        // SAFETY: the env lock is held, so no other test reads the variable.
+        unsafe { std::env::remove_var("ANDY_IDE_MCP_SERVER") };
+        let (source, made) = window_binary();
+        let dir = tempfile::tempdir().expect("a project");
+
+        let fresh = fresh_conversation(dir.path());
+        assert_eq!(
+            fresh.mcp_servers.len(),
+            1,
+            "the fresh conversation brings no server"
+        );
+        assert_eq!(fresh.mcp_servers[0]["name"], "ide-terminal");
+        assert_eq!(
+            fresh.mcp_servers[0]["command"],
+            serde_json::json!(dir.path().join(".andy-ide").join("bin").join("ide-mcp"))
+        );
+        let note = fresh.meta["note"].as_str().expect("the note");
+        assert!(
+            note.contains("ide-terminal"),
+            "the note does not name the server: {note}"
+        );
+        assert!(
+            note.contains("ide_terminal_tail_calls"),
+            "the note does not name the tools: {note}"
+        );
+
+        let kept = kept_conversation(dir.path(), "kept-1");
+        assert_eq!(
+            kept.mcp_servers.len(),
+            1,
+            "the kept conversation brings no server"
+        );
+        assert_eq!(kept.mcp_servers[0]["name"], "ide-terminal");
+        if made {
+            let _ = std::fs::remove_file(&source);
+        }
+    }
 }
