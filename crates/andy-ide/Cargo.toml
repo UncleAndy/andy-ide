@@ -27,10 +27,10 @@ egui_commonmark = { version = "0.25", default-features = false }
 # The Markdown parser behind the renderer, used directly for tables: the renderer
 # draws a cell in a container that does not wrap.
 pulldown-cmark = { version = "0.13", default-features = false }
-ide-term = { version = "0.2.0", path = "../ide-term" }
+ide-term = { version = "0.2.1", path = "../ide-term" }
 vt100 = "0.18"
-ide-git = { version = "0.2.0", path = "../ide-git" }
-ide-agents = { version = "0.2.0", path = "../ide-agents" }
+ide-git = { version = "0.2.1", path = "../ide-git" }
+ide-agents = { version = "0.2.1", path = "../ide-agents" }
 jiff = "0.2.38"
 # The desk's own notifications: the session's service on Linux (a pure Rust D-Bus client), and
 # nothing of its own to install on macOS and Windows.

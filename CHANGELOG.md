@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] — 2026-12-07
+
+A patch release for the terminal tools the agent reads over MCP: they went quiet whenever the window
+was not drawing itself.
+
+### Terminal
+
+- `ide_terminal_list`, `ide_terminal_active`, `ide_terminal_tail_lines` and
+  `ide_terminal_tail_calls` answer from the session's screen instead of from the window's draw
+  frame. The server used to queue each request and compute the answer in the frame — so a
+  minimised window, a window on another desktop, or one behind a compositor that sends no frame
+  callbacks drew nothing and answered nothing, and every call from the agent timed out after ten
+  seconds. The screen is read where it lives, in the terminal's parser, behind the lock the reader
+  thread already takes; the window only publishes which panes it has. The queue, the wake and the
+  timeout are gone.
+
 ## [0.2.0] — 2026-12-06
 
 The window's terminals are readable by the agent now: `ide-terminal` is an MCP server inside the
@@ -155,5 +171,6 @@ what is not in it is listed at the end.
 - The macOS bundle is ad-hoc signed unless a Developer ID is in the repository's secrets, and not
   notarised unless a notary profile is too — the README says what that costs on first launch.
 
+[0.2.1]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.2.1
 [0.2.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.2.0
 [0.1.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.1.0
