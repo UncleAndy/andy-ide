@@ -11,40 +11,32 @@
 //! server stays stateless — no `Mcp-Session-Id` — so the client never opens the GET stream
 //! and never sends `DELETE`.
 //!
-//! The window answers in its own frame, exactly as the Unix-socket server it replaced did:
-//! the connection thread queues the request and waits, [`McpServer::pump`] runs
-//! `Terminal::answer_ipc` while the window draws, and the answer goes back to the thread.
+//! The answer does not wait for a frame. The screen a terminal shows is kept by the
+//! session's parser, which the reader thread fills without any help from the draw loop, and
+//! the window publishes its panes into a [`crate::terminals::View`] — the ids, the titles and
+//! a read-only handle on each screen — with [`McpServer::publish`]. A connection thread
+//! answers from that copy, in the thread the request arrived on.
+//!
+//! The first version of this server answered in the window's frame instead: the connection
+//! queued a request and waited while the window drew. That answered nothing at all whenever
+//! the window was not drawing — minimised, on another desktop, or with a compositor that
+//! sends no frame callbacks — and every call from the agent timed out after ten seconds in a
+//! window that had simply been left in the background.
 
-use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// The next id for a request to the window. Unique per process, so an answer left over
-/// from a timed-out request can never be taken for a newer one: the window answers by id.
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+use crate::terminals::View;
 
 /// The address the agent's container uses for the host, unless told otherwise: the
 /// `hermes-net` bridge gateway.
 const DEFAULT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(172, 18, 0, 1));
-
-/// How long a request waits for the window's frame before the connection answers with an
-/// error of its own. Generous because the window draws on demand: the answer comes with a
-/// frame, and a paused or busy window can take a moment to draw one.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How often the connection asks for a frame while it waits.
-///
-/// One repaint request is not enough: a request that arrives while the window is already
-/// drawing is drained by the next frame, but the frame that is under way can have drained
-/// the queue just before the request was pushed, and an idle window has no other reason
-/// to draw. Asking again closes that gap (it was a real answer lost in a live check).
-const WAKE_EVERY: Duration = Duration::from_secs(1);
 
 /// The four tools: (name, description, input schema).
 static TOOLS: LazyLock<[(&str, &str, Value); 4]> = LazyLock::new(|| {
@@ -244,35 +236,10 @@ pub struct McpServer {
     host: IpAddr,
     /// The port the listener took; the agent's URL carries it.
     port: u16,
-    shared: Arc<Mutex<Shared>>,
-    answered: Arc<Condvar>,
-    wake: Arc<Mutex<Option<Change>>>,
+    /// What the window published: the panes, read by the connection threads.
+    view: Arc<Mutex<View>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-}
-
-/// The window's end of the wake: a connection asks the window for a frame.
-pub type Change = Arc<dyn Fn() + Send + Sync>;
-
-/// One request from the agent, waiting for the window's frame.
-pub struct Request {
-    id: u64,
-    method: String,
-    params: Value,
-}
-
-/// The window's answer to one request.
-pub struct Response {
-    id: u64,
-    result: Result<Value, String>,
-}
-
-/// What the connection threads and the window's frame share.
-struct Shared {
-    /// Requests the connection threads have read and the window has not answered yet.
-    pending: VecDeque<Request>,
-    /// Answers the window's frame has written and the connection threads have not sent yet.
-    responses: VecDeque<Response>,
 }
 
 impl McpServer {
@@ -284,12 +251,12 @@ impl McpServer {
     /// one that was taken.
     pub fn start() -> Result<Self, String> {
         let host = configured_host();
-        match Self::start_on(host) {
+        match Self::start_on(host, View::default()) {
             Ok(server) => Ok(server),
             Err(error) => {
                 tracing::warn!("{error}; looking for a docker bridge");
                 for candidate in bridge_addresses() {
-                    if let Ok(server) = Self::start_on(candidate) {
+                    if let Ok(server) = Self::start_on(candidate, View::default()) {
                         tracing::info!(
                             address = %server.url(),
                             "the MCP server is on a docker bridge instead"
@@ -302,8 +269,9 @@ impl McpServer {
         }
     }
 
-    /// Starts the server on `host`, on a port the kernel picks.
-    fn start_on(host: IpAddr) -> Result<Self, String> {
+    /// Starts the server on `host`, with the panes the window will publish, on a port the
+    /// kernel picks.
+    fn start_on(host: IpAddr, view: View) -> Result<Self, String> {
         let listener =
             TcpListener::bind((host, 0)).map_err(|error| format!("cannot bind {host}: {error}"))?;
         let port = listener
@@ -313,29 +281,20 @@ impl McpServer {
         // Non-blocking so the loop can notice the stop flag: a thread parked in `accept`
         // cannot be told to leave.
         let _ = listener.set_nonblocking(true);
-        let shared = Arc::new(Mutex::new(Shared {
-            pending: VecDeque::new(),
-            responses: VecDeque::new(),
-        }));
-        let answered = Arc::new(Condvar::new());
-        let wake = Arc::new(Mutex::new(None));
+        let view = Arc::new(Mutex::new(view));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
-            let shared = Arc::clone(&shared);
-            let answered = Arc::clone(&answered);
-            let wake = Arc::clone(&wake);
+            let view = Arc::clone(&view);
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("mcp-http".to_owned())
-                .spawn(move || accept(listener, shared, answered, wake, stop))
+                .spawn(move || accept(listener, view, stop))
                 .map_err(|error| format!("cannot start the MCP listener thread: {error}"))?
         };
         Ok(Self {
             host,
             port,
-            shared,
-            answered,
-            wake,
+            view,
             stop,
             thread: Some(thread),
         })
@@ -346,57 +305,19 @@ impl McpServer {
         format!("http://{}:{}/mcp", self.host, self.port)
     }
 
-    /// Points the wake at the window that has just drawn a frame.
+    /// Copies the window's panes into what the connection threads read.
     ///
-    /// A connection thread calls it when a request arrives, so the frame that answers the
-    /// request is asked for even while the window is away.
-    pub fn watch(&self, ctx: &egui::Context) {
-        if let Ok(mut wake) = self.wake.lock()
-            && wake.is_none()
-        {
-            let ctx = ctx.clone();
-            *wake = Some(Arc::new(move || ctx.request_repaint()));
-        }
-    }
-
-    /// Answers the pending requests in the window's own frame.
-    ///
-    /// The answers are read by the connection threads, which wait on the shared state for
-    /// the response with the request's id.
-    pub fn pump(&mut self, terminal: &crate::ui::terminal::Terminal) {
-        let requests: Vec<Request> = {
-            let mut shared = self
-                .shared
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            shared.pending.drain(..).collect()
-        };
-        if requests.is_empty() {
-            return;
-        }
-        let mut responses = Vec::with_capacity(requests.len());
-        for request in requests {
-            responses.push(Response {
-                id: request.id,
-                result: terminal.answer_ipc(&request.method, &request.params),
-            });
-        }
-        {
-            let mut shared = self
-                .shared
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            shared.responses.extend(responses);
-        }
-        self.answered.notify_all();
-    }
-
-    /// How many requests are waiting for the window's frame.
-    pub fn pending(&self) -> usize {
-        self.shared
+    /// Called every frame, and cheap by design: a pane's screen is a handle on the session's
+    /// parser, not the text, so this copies a few ids, titles and pointers. The copy outlives
+    /// the frame that wrote it, which is the point — the agent is answered while the window is
+    /// away, and the text it reads is whatever the reader thread has parsed by then.
+    pub fn publish(&self, terminal: &crate::ui::terminal::Terminal) {
+        let published = terminal.published();
+        let mut view = self
+            .view
             .lock()
-            .map(|shared| shared.pending.len())
-            .unwrap_or(0)
+            .unwrap_or_else(|poison| poison.into_inner());
+        *view = published;
     }
 }
 
@@ -468,21 +389,13 @@ fn bridge_addresses() -> Vec<IpAddr> {
 }
 
 /// The listener thread: one thread per connection, each answered in the window's frame.
-fn accept(
-    listener: TcpListener,
-    shared: Arc<Mutex<Shared>>,
-    answered: Arc<Condvar>,
-    wake: Arc<Mutex<Option<Change>>>,
-    stop: Arc<AtomicBool>,
-) {
+fn accept(listener: TcpListener, view: Arc<Mutex<View>>, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let shared = Arc::clone(&shared);
-                let answered = Arc::clone(&answered);
-                let wake = Arc::clone(&wake);
+                let view = Arc::clone(&view);
                 std::thread::spawn(move || {
-                    if let Err(error) = answer_one(stream, &shared, &answered, &wake) {
+                    if let Err(error) = answer_one(stream, &view) {
                         tracing::warn!(%error, "an MCP connection failed");
                     }
                 });
@@ -498,12 +411,7 @@ fn accept(
 
 /// Reads one HTTP request, hands its JSON-RPC message to the dispatcher and writes the
 /// answer back.
-fn answer_one(
-    mut stream: TcpStream,
-    shared: &Arc<Mutex<Shared>>,
-    answered: &Arc<Condvar>,
-    wake: &Arc<Mutex<Option<Change>>>,
-) -> std::io::Result<()> {
+fn answer_one(mut stream: TcpStream, view: &Arc<Mutex<View>>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
@@ -559,8 +467,16 @@ fn answer_one(
         // MCP: the server must not answer a notification.
         return reply(&mut stream, "202 Accepted", "text/plain", b"");
     }
+    // Answered here, in the thread the request arrived on: no frame has to be drawn for it,
+    // so a window that is minimised or on another desktop answers just the same.
+    // The copy is taken under the lock and the reading happens outside it: a long tail over
+    // a big scrollback must not hold up the frame that publishes the next one.
     let ask = |method: &str, params: Value| -> Result<Value, String> {
-        submit(method, params, shared, answered, wake)
+        let published = {
+            let view = view.lock().unwrap_or_else(|poison| poison.into_inner());
+            view.clone()
+        };
+        published.answer(method, &params)
     };
     let answer = handle(&message, &ask);
     reply(
@@ -588,90 +504,20 @@ fn reply(
     stream.flush()
 }
 
-/// Queues one request for the window and waits for its answer.
-fn submit(
-    method: &str,
-    params: Value,
-    shared: &Arc<Mutex<Shared>>,
-    answered: &Arc<Condvar>,
-    wake: &Arc<Mutex<Option<Change>>>,
-) -> Result<Value, String> {
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    {
-        let mut shared = shared.lock().unwrap_or_else(|poison| poison.into_inner());
-        shared.pending.push_back(Request {
-            id,
-            method: method.to_owned(),
-            params,
-        });
-    }
-    let deadline = Instant::now() + ANSWER_TIMEOUT;
-    loop {
-        // The window is woken so the frame that answers the request is asked for: a request
-        // that arrives while the window is away has nobody to answer it. Asked again every
-        // `WAKE_EVERY` while waiting, because one ask can land in a frame that already
-        // drained the queue.
-        if let Ok(wake) = wake.lock()
-            && let Some(change) = wake.as_ref()
-        {
-            change();
-        }
-        let slice = Instant::now() + WAKE_EVERY;
-        if let Some(response) = wait_for_answer(id, shared, answered, slice) {
-            return response.result;
-        }
-        if Instant::now() >= deadline {
-            return Err("the window did not answer in time".to_owned());
-        }
-    }
-}
-
-/// Waits up to `deadline` for the window's frame to answer the request with this id.
-///
-/// The frame writes the answer and notifies; `None` means the wait ran out and the caller
-/// decides whether to ask for another frame or to give up.
-fn wait_for_answer(
-    id: u64,
-    shared: &Arc<Mutex<Shared>>,
-    answered: &Arc<Condvar>,
-    deadline: Instant,
-) -> Option<Response> {
-    let mut shared = shared.lock().unwrap_or_else(|poison| poison.into_inner());
-    loop {
-        if let Some(index) = shared
-            .responses
-            .iter()
-            .position(|response| response.id == id)
-        {
-            return Some(
-                shared
-                    .responses
-                    .remove(index)
-                    .expect("the position was just found"),
-            );
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        let (guard, timeout) = answered
-            .wait_timeout(shared, deadline - now)
-            .unwrap_or_else(|poison| poison.into_inner());
-        shared = guard;
-        if timeout.timed_out() {
-            return None;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::SocketAddr;
 
-    /// The server of a test: loopback, a port the kernel picked.
+    /// The server of a test: loopback, a port the kernel picked, no panes published.
     fn server() -> (McpServer, SocketAddr) {
-        let server = McpServer::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the server");
+        server_with(View::default())
+    }
+
+    /// The server of a test, with the panes the window published.
+    fn server_with(view: View) -> (McpServer, SocketAddr) {
+        let server =
+            McpServer::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST), view).expect("the server");
         let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), server.port);
         (server, address)
     }
@@ -712,9 +558,10 @@ mod tests {
         // Every window starts its own server on a port the kernel picks, and each window
         // hands its agent its own URL: two projects never answer for each other, and no
         // window has to know that another exists.
-        let first = McpServer::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the first window");
-        let second =
-            McpServer::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the second window");
+        let first = McpServer::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST), View::default())
+            .expect("the first window");
+        let second = McpServer::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST), View::default())
+            .expect("the second window");
         assert_ne!(
             first.url(),
             second.url(),
@@ -924,10 +771,9 @@ mod tests {
     }
 
     #[test]
-    fn the_window_error_becomes_an_is_error_result() {
-        let ask = |_: &str, _: Value| -> Result<Value, String> {
-            Err("the window did not answer in time".to_owned())
-        };
+    fn an_answer_error_becomes_an_is_error_result() {
+        let ask =
+            |_: &str, _: Value| -> Result<Value, String> { Err("no terminal is open".to_owned()) };
         let message = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -937,7 +783,7 @@ mod tests {
         let answer = handle(&message, &ask);
         assert_eq!(answer["result"]["isError"], true);
         let text = answer["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("did not answer"), "got {text:?}");
+        assert!(text.contains("no terminal"), "got {text:?}");
     }
 
     #[test]
@@ -994,30 +840,14 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_call_is_answered_in_the_windows_frame() {
-        // The transport: a client posts a tool call, the window answers it in its own frame
-        // (`pump`), and the client reads the answer back.
-        let (mut server, address) = server();
+    fn a_tool_call_is_answered_without_a_frame() {
+        // The regression this test holds: the answer used to be computed in the window's
+        // frame, so a window that was not drawing answered nothing and every call from the
+        // agent timed out. Now the connection is answered from what the window published, and
+        // nothing here pumps a frame at all.
+        let (_server, address) = server();
         let body = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ide_terminal_list","arguments":{}}}"#;
-        let head = format!(
-            "POST /mcp HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        let mut stream = TcpStream::connect(address).expect("connect");
-        stream.write_all(head.as_bytes()).expect("write");
-
-        // The connection thread hands the request to the window; the frame is `pump`.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while server.pending() == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(server.pending() > 0, "the request never reached the window");
-        let terminal = crate::ui::terminal::Terminal::new();
-        server.pump(&terminal);
-
-        let mut response = String::new();
-        stream.read_to_string(&mut response).expect("read");
-        let (status, body) = split(&response);
+        let (status, body) = post(address, body);
         assert_eq!(status, "HTTP/1.1 200 OK");
         let answer: Value = serde_json::from_str(&body).expect("the body is JSON");
         assert_eq!(answer["result"]["isError"], false);
@@ -1026,33 +856,46 @@ mod tests {
     }
 
     #[test]
-    fn two_calls_are_answered_by_their_own_ids() {
-        // The regression this test holds: answers used to be matched to the wrong request
-        // when ids repeated. Two different calls, one pump, and each connection must read
-        // the answer to its own question.
-        let (mut server, address) = server();
+    fn the_screen_of_a_real_shell_is_read_without_a_frame() {
+        // The whole path, with a shell that really runs: the window publishes its pane, the
+        // connection answers from the parser, and no frame is ever drawn here.
+        let mut terminal = crate::ui::terminal::Terminal::new();
+        terminal.ensure_started(80, 24);
+        let (server, address) = server();
+        terminal
+            .write(b"echo marker-4711\n")
+            .expect("the shell takes the line");
+
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ide_terminal_tail_lines","arguments":{"lines":20}}}"#;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let mut seen = String::new();
+        while std::time::Instant::now() < deadline {
+            server.publish(&terminal);
+            let (_, answer) = post(address, body);
+            if answer.contains("marker-4711") {
+                seen = answer;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            seen.contains("marker-4711"),
+            "the marker never reached the answer: {seen}"
+        );
+        terminal.restart();
+    }
+
+    #[test]
+    fn two_calls_at_once_are_each_answered() {
+        // Two connections, two different calls, no window in between: each answer belongs to
+        // the request that asked for it.
+        let (_server, address) = server();
         let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ide_terminal_list","arguments":{}}}"#;
         let active = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ide_terminal_active","arguments":{}}}"#;
-        let mut first = TcpStream::connect(address).expect("connect");
-        let mut second = TcpStream::connect(address).expect("connect");
-        for (stream, body) in [(&mut first, list), (&mut second, active)] {
-            let head = format!(
-                "POST /mcp HTTP/1.1\r\nHost: test\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(head.as_bytes()).expect("write");
-        }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while server.pending() < 2 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(server.pending(), 2, "both requests must reach the window");
-        let terminal = crate::ui::terminal::Terminal::new();
-        server.pump(&terminal);
+        let first = std::thread::spawn(move || post(address, list));
+        let second = std::thread::spawn(move || post(address, active));
 
-        let mut response = String::new();
-        first.read_to_string(&mut response).expect("read");
-        let (_, body) = split(&response);
+        let (_, body) = first.join().expect("the first connection");
         let answer: Value = serde_json::from_str(&body).expect("the body is JSON");
         assert_eq!(answer["id"], 1);
         assert!(
@@ -1062,9 +905,7 @@ mod tests {
                 .contains("terminals")
         );
 
-        let mut response = String::new();
-        second.read_to_string(&mut response).expect("read");
-        let (_, body) = split(&response);
+        let (_, body) = second.join().expect("the second connection");
         let answer: Value = serde_json::from_str(&body).expect("the body is JSON");
         assert_eq!(answer["id"], 2);
         assert!(

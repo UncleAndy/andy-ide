@@ -53,6 +53,20 @@ pub struct Session {
     input_marks: Arc<Mutex<VecDeque<usize>>>,
 }
 
+/// A read-only handle on a session's screen, for a thread that is not the window.
+///
+/// The parser is filled by the reader thread and already sits behind a lock, so a reader
+/// that is not the draw loop — the MCP server answering the agent — takes the same handle
+/// and reads the screen whether or not a frame is being drawn. That is the whole point: a
+/// window that is minimised or on another desktop draws nothing, and a terminal whose
+/// content could only be read while it was on screen would answer nothing there.
+#[derive(Clone)]
+pub struct ScreenView {
+    parser: Arc<Mutex<vt100::Parser>>,
+    alive: Arc<AtomicBool>,
+    input_marks: Arc<Mutex<VecDeque<usize>>>,
+}
+
 impl Session {
     /// Starts `program` with `args` on a fresh pseudo-terminal, in `cwd`.
     ///
@@ -375,6 +389,49 @@ impl Session {
         trimmed(raw.lines().map(str::trim_end).collect())
     }
 
+    /// Everything the terminal keeps, read through the screen's handle.
+    pub fn full_contents(&self) -> String {
+        self.screen_view().full_contents()
+    }
+
+    /// The last `n` lines of everything the terminal keeps.
+    pub fn tail_lines(&self, n: usize) -> String {
+        self.screen_view().tail_lines(n)
+    }
+
+    /// The screen from the Nth-last line the user entered.
+    pub fn tail_calls(&self, n: usize) -> String {
+        self.screen_view().tail_calls(n)
+    }
+
+    /// The screen, for a thread that is not the window.
+    pub fn screen_view(&self) -> ScreenView {
+        ScreenView {
+            parser: Arc::clone(&self.parser),
+            alive: Arc::clone(&self.alive),
+            input_marks: Arc::clone(&self.input_marks),
+        }
+    }
+
+    /// Whether the child is still running.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    /// The size the child was told about.
+    pub fn size(&self) -> (u16, u16) {
+        (self.size.cols, self.size.rows)
+    }
+
+    /// Ends the child and lets go of the terminal.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        self.alive.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Reading the screen without the window: the same text the window would draw.
+impl ScreenView {
     /// Everything the terminal keeps: the whole scrollback plus the live screen,
     /// lines joined by `\n` and trailing blanks cut.
     ///
@@ -483,17 +540,6 @@ impl Session {
     /// Whether the child is still running.
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
-    }
-
-    /// The size the child was told about.
-    pub fn size(&self) -> (u16, u16) {
-        (self.size.cols, self.size.rows)
-    }
-
-    /// Ends the child and lets go of the terminal.
-    pub fn kill(&mut self) {
-        let _ = self.child.kill();
-        self.alive.store(false, Ordering::Relaxed);
     }
 }
 

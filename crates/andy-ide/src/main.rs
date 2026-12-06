@@ -13,6 +13,7 @@ mod mcp;
 mod notify;
 mod rename;
 mod state;
+mod terminals;
 #[cfg(test)]
 mod test_serial;
 mod ui;

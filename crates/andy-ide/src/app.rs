@@ -264,12 +264,6 @@ impl App {
         // The worker is given a door into this window: an event that arrives while the window
         // is away has nobody to read it, and the frame that would read it may never come.
         self.state.agent.waker.watch(ui.ctx());
-        // The MCP server's connections wake the window the same way: a request that
-        // arrives while the window is away has nobody to answer it, and the frame that
-        // would answer it may never come.
-        if let Some(mcp) = &self.state.mcp {
-            mcp.watch(ui.ctx());
-        }
         // Whether the panel is on screen this frame is the panel's own business to say, exactly as the
         // terminal does below: a flag that is only ever set true would let a panel behind another tab
         // claim the copy chord for a place it does not occupy.
@@ -337,16 +331,12 @@ impl App {
         // duty when the window closed) used to sit unanswered, its restored conversation and
         // its replies waiting in the queue for a panel nobody had asked to see.
         self.state.agent.pump();
-        // The MCP requests are answered in the window's own frame, the way the git panel
-        // takes its network answers: the connection thread only wakes the window, and the
-        // frame that drains the queue writes the answer. While requests are still waiting,
-        // the frame asks for the next one, or an idle window would leave them unanswered.
-        if let Some(mcp) = &mut self.state.mcp {
-            mcp.pump(&self.state.terminal);
-            if mcp.pending() > 0 {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(50));
-            }
+        // What the MCP server answers with: the panes as the window sees them. A copy of
+        // handles rather than of text, so it costs nothing per frame — and the answer itself
+        // does not need a frame at all (`mcp.rs`), which is what keeps a window that is
+        // minimised or on another desktop answering the agent.
+        if let Some(mcp) = &self.state.mcp {
+            mcp.publish(&self.state.terminal);
         }
 
         // The menu band is a step darker than the panels under it, the way a window's own menu

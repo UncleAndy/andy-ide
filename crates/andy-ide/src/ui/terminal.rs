@@ -8,6 +8,8 @@
 use egui::{Key, Modifiers, Ui};
 
 use ide_term::Session;
+
+use crate::terminals::{PaneView, TerminalInfo, View};
 use ide_term::keys::{Direction, Input, Mods};
 use ide_term::mouse;
 
@@ -56,18 +58,6 @@ impl Pane {
             view: 0,
         }
     }
-}
-
-/// One terminal pane, as the IPC `list` answer sees it.
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(serde::Serialize)]
-pub struct TerminalInfo {
-    /// The stable id, the same one `ide_terminal_id` names.
-    pub id: u64,
-    /// What the tab says.
-    pub title: String,
-    /// Whether the shell is still running.
-    pub alive: bool,
 }
 
 /// A terminal tab: one session, or the reason it could not start.
@@ -303,54 +293,34 @@ impl Terminal {
             .collect()
     }
 
-    /// Answers an IPC request about the terminals.
+    /// What the agent may read: the panes, and the one in front.
     ///
-    /// Methods: `list` (every pane), `active` (the pane in front, or null when
-    /// none is open), `tail_lines` and `tail_calls` (the tail of one pane's
-    /// session, named by `ide_terminal_id` or the active one when the id is
-    /// absent). `truncated` says the content held more than was asked for.
+    /// A copy of the ids, the titles and a handle on each screen — not of the text — so the
+    /// window can publish it every frame, and the MCP server can answer from it without a
+    /// frame of its own. (`view()` is already the wheel's place in the scrollback.)
+    pub fn published(&self) -> View {
+        View {
+            panes: self
+                .panes
+                .iter()
+                .map(|pane| PaneView {
+                    id: pane.id,
+                    title: pane.title.clone(),
+                    screen: pane.session.screen_view(),
+                })
+                .collect(),
+            active: self.active_id(),
+        }
+    }
+
+    /// Answers a request about the terminals, the way the view does.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn answer_ipc(
         &self,
         method: &str,
         params: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        match method {
-            "list" => Ok(serde_json::json!({ "terminals": self.list() })),
-            "active" => Ok(serde_json::json!({ "id": self.active_id() })),
-            "tail_lines" => {
-                let pane = self.pane_for(params)?;
-                let lines = count_param(params, "lines", 1, 2000)?;
-                let text = pane.session.tail_lines(lines);
-                let truncated = pane.session.tail_lines(lines + 1) != text;
-                Ok(serde_json::json!({ "text": text, "truncated": truncated }))
-            }
-            "tail_calls" => {
-                let pane = self.pane_for(params)?;
-                let calls = count_param(params, "calls", 1, 200)?;
-                let text = pane.session.tail_calls(calls);
-                let truncated = pane.session.tail_calls(calls + 1) != text;
-                Ok(serde_json::json!({ "text": text, "truncated": truncated }))
-            }
-            _ => Err(format!("unknown method: {method}")),
-        }
-    }
-
-    /// The pane an IPC request names: the one `ide_terminal_id` points at, or
-    /// the active one when the id is absent.
-    fn pane_for(&self, params: &serde_json::Value) -> Result<&Pane, String> {
-        match params.get("ide_terminal_id") {
-            None => self.pane().ok_or_else(|| "no terminal is open".to_owned()),
-            Some(id) => {
-                let id = id
-                    .as_u64()
-                    .ok_or_else(|| "ide_terminal_id must be a number".to_owned())?;
-                let index = self
-                    .pane_index(id)
-                    .ok_or_else(|| format!("no terminal with id {id}"))?;
-                Ok(&self.panes[index])
-            }
-        }
+        self.published().answer(method, params)
     }
 
     /// The bytes typed this frame, taken out of egui's events.
@@ -1260,25 +1230,6 @@ impl Terminal {
     pub fn is_alive(&self) -> bool {
         self.pane().is_some_and(|pane| pane.session.is_alive())
     }
-}
-
-/// The value of a count parameter, checked against its range.
-fn count_param(
-    params: &serde_json::Value,
-    name: &str,
-    min: u64,
-    max: u64,
-) -> Result<usize, String> {
-    let value = params
-        .get(name)
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| format!("{name} must be a number"))?;
-    if !(min..=max).contains(&value) {
-        return Err(format!(
-            "{name} must be between {min} and {max}, got {value}"
-        ));
-    }
-    Ok(value as usize)
 }
 
 /// A terminal colour, with the palette the terminal world expects.
