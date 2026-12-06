@@ -62,6 +62,25 @@
           doCheck = false;
         };
 
+        # The MCP server for the agent's container: a static build that runs on a Debian
+        # container with no /nix/store. Same source filter and lock file as windowed.
+        ide-mcp-static = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
+          pname = "ide-mcp";
+          version = "0.1.0";
+          src = pkgs.lib.cleanSourceWith {
+            src = ./.;
+            filter = path: _type: !(builtins.elem (baseNameOf path) [
+              "flake.nix"
+              "flake.lock"
+              ".git"
+              ".hermes"
+              "target"
+            ]);
+          };
+          cargoLock.lockFile = ./Cargo.lock;
+          doCheck = false;
+        };
+
         runnable = pkgs.writeShellScriptBin "andy-ide" ''
           export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (graphicsLibs ++ xorgLibs)}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           # The editor starts a language server by its bare name and lets the system find it in PATH, so the
@@ -69,6 +88,8 @@
           # terminal rust-analyzer was not there. The servers this flake knows travel with the wrapper now,
           # and the rest of the PATH is left as it was.
           export PATH="${pkgs.lib.makeBinPath [ pkgs.rust-analyzer ]}:$PATH"
+          # The agent's container has no /nix/store; hand it the static MCP server.
+          export ANDY_IDE_MCP_SERVER="${ide-mcp-static}/bin/ide-mcp"
           exec ${windowed}/bin/andy-ide "$@"
         '';
       in
@@ -79,6 +100,7 @@
         packages.default = runnable;
         packages.plain = windowed;
         packages.run = runnable;
+        packages.ide-mcp = ide-mcp-static;
         apps.default = {
           type = "app";
           program = "${runnable}/bin/andy-ide";
@@ -109,6 +131,9 @@
             # this host; keep build artifacts in the user's cache.
             export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$HOME/.cache/andy-ide-target}"
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (graphicsLibs ++ xorgLibs)}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            # The agent's container has no /nix/store; the static MCP server binary is
+            # built on the first `nix develop` and cached afterwards.
+            export ANDY_IDE_MCP_SERVER="${self.packages.${system}.ide-mcp}/bin/ide-mcp"
 
             # `cargo-llvm-cov` looks for the `llvm-tools-preview` component of a rustup
             # installation; this toolchain comes from nixpkgs and has no components, so the two
