@@ -1,0 +1,418 @@
+//! The MCP server for the IDE's terminal state: a stdio binary speaking
+//! JSON-RPC 2.0 with Content-Length framing (the same wire as LSP), exposing
+//! four `ide_terminal_*` tools that ask the IDE over its Unix socket.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// The four tools: (name, description, input schema).
+static TOOLS: LazyLock<[(&str, &str, Value); 4]> = LazyLock::new(|| {
+    [
+        (
+            "ide_terminal_list",
+            "List the terminals open in the IDE: each entry has an id, a title and whether the shell is alive.",
+            json!({"type": "object", "properties": {}}),
+        ),
+        (
+            "ide_terminal_active",
+            "The id of the terminal in front in the IDE, or null when none is open.",
+            json!({"type": "object", "properties": {}}),
+        ),
+        (
+            "ide_terminal_tail_lines",
+            "The last N lines of a terminal's content (scrollback and screen).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "ide_terminal_id": {
+                        "type": "string",
+                        "description": "The terminal to read; the active one when absent.",
+                    },
+                    "lines": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2000,
+                        "description": "How many lines to return.",
+                    },
+                },
+            }),
+        ),
+        (
+            "ide_terminal_tail_calls",
+            "A terminal's content from the Nth-last entered command (the command and its output).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "ide_terminal_id": {
+                        "type": "string",
+                        "description": "The terminal to read; the active one when absent.",
+                    },
+                    "calls": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "description": "How many entered commands to go back.",
+                    },
+                },
+            }),
+        ),
+    ]
+});
+
+/// The `tools/list` answer: the four tools with their schemas.
+fn tools() -> Vec<Value> {
+    TOOLS
+        .iter()
+        .map(|(name, description, schema)| {
+            json!({
+                "name": name,
+                "description": description,
+                "inputSchema": schema,
+            })
+        })
+        .collect()
+}
+
+/// Dispatches one MCP message and returns the answer to write back.
+///
+/// A notification (a message without an id, or `notifications/initialized`)
+/// gets no answer: `Value::Null` is returned and the caller writes nothing.
+fn handle(msg: &Value, socket: &Path) -> Value {
+    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+        return error_response(
+            msg.get("id").cloned().unwrap_or(Value::Null),
+            -32600,
+            "Invalid Request",
+        );
+    };
+    let id = msg.get("id").cloned();
+    match method {
+        "initialize" => {
+            let requested = msg
+                .pointer("/params/protocolVersion")
+                .and_then(Value::as_str);
+            let protocol = match requested {
+                Some("2025-06-18") | Some("2024-11-05") => requested.expect("just matched"),
+                _ => "2025-06-18",
+            };
+            response(
+                id.unwrap_or(Value::Null),
+                json!({
+                    "protocolVersion": protocol,
+                    "capabilities": {"tools": {"listChanged": false}},
+                    "serverInfo": {"name": "ide-terminal", "version": env!("CARGO_PKG_VERSION")},
+                }),
+            )
+        }
+        "notifications/initialized" => Value::Null,
+        "ping" => response(id.unwrap_or(Value::Null), json!({})),
+        "tools/list" => response(id.unwrap_or(Value::Null), json!({ "tools": tools() })),
+        "tools/call" => {
+            let params = msg.get("params").cloned().unwrap_or(Value::Null);
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let ide_method = match name {
+                "ide_terminal_list" => "list",
+                "ide_terminal_active" => "active",
+                "ide_terminal_tail_lines" => "tail_lines",
+                "ide_terminal_tail_calls" => "tail_calls",
+                _ => {
+                    return error_response(
+                        id.unwrap_or(Value::Null),
+                        -32602,
+                        &format!("unknown tool: {name}"),
+                    );
+                }
+            };
+            let arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            response(
+                id.unwrap_or(Value::Null),
+                call_ide(socket, ide_method, arguments),
+            )
+        }
+        _ => match id {
+            Some(id) => error_response(id, -32601, "Method not found"),
+            None => Value::Null,
+        },
+    }
+}
+
+/// A successful JSON-RPC response.
+fn response(id: Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+/// A JSON-RPC error response.
+fn error_response(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": code, "message": message},
+    })
+}
+
+/// Asks the IDE over its Unix socket and wraps the answer for `tools/call`.
+///
+/// The socket speaks JSON lines: one request in, one answer out. The answer is
+/// returned as text content; a failure (the IDE is not running, it did not
+/// answer in time, or it answered with an error) is `isError: true`.
+fn call_ide(socket: &Path, method: &str, params: Value) -> Value {
+    let mut stream = match UnixStream::connect(socket) {
+        Ok(stream) => stream,
+        Err(error) => {
+            return json!({
+                "content": [{"type": "text", "text": format!("andy-ide is not running: {error}")}],
+                "isError": true,
+            });
+        }
+    };
+    if let Err(error) = stream.set_read_timeout(Some(Duration::from_secs(5))) {
+        return json!({
+            "content": [{"type": "text", "text": format!("cannot set the read timeout: {error}")}],
+            "isError": true,
+        });
+    }
+    let request = json!({ "id": 1, "method": method, "params": params });
+    if let Err(error) = writeln!(stream, "{request}") {
+        return json!({
+            "content": [{"type": "text", "text": format!("cannot write to andy-ide: {error}")}],
+            "isError": true,
+        });
+    }
+    let mut line = String::new();
+    match BufReader::new(stream).read_line(&mut line) {
+        Ok(0) => {
+            return json!({
+                "content": [{"type": "text", "text": "andy-ide closed the connection without an answer".to_owned()}],
+                "isError": true,
+            });
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return json!({
+                "content": [{"type": "text", "text": format!("andy-ide did not answer: {error}")}],
+                "isError": true,
+            });
+        }
+    }
+    let answer: Value = match serde_json::from_str(line.trim()) {
+        Ok(answer) => answer,
+        Err(error) => {
+            return json!({
+                "content": [{"type": "text", "text": format!("andy-ide answered with something that is not JSON: {error}")}],
+                "isError": true,
+            });
+        }
+    };
+    if let Some(error) = answer.get("error") {
+        return json!({
+            "content": [{"type": "text", "text": error.to_string()}],
+            "isError": true,
+        });
+    }
+    let text = answer.get("result").cloned().unwrap_or(answer);
+    json!({
+        "content": [{"type": "text", "text": text.to_string()}],
+        "isError": false,
+    })
+}
+
+fn main() -> anyhow::Result<()> {
+    let socket = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            eprintln!("usage: ide-mcp <path-to-ipc.sock>");
+            std::process::exit(2);
+        });
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    let mut reader = BufReader::new(stdin.lock());
+    loop {
+        match ide_jsonrpc::framing::read_message(&mut reader) {
+            Ok(Some(message)) => {
+                let answer = handle(&message, &socket);
+                if !answer.is_null() {
+                    ide_jsonrpc::framing::write_message(&mut stdout, &answer)?;
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                eprintln!("ide-mcp: {error}");
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    /// A socket path that is never bound: a tool call must answer "not running".
+    fn missing_socket() -> std::path::PathBuf {
+        let dir = tempfile::tempdir().unwrap();
+        dir.path().join("ipc.sock")
+    }
+
+    #[test]
+    fn initialize_negotiates_the_protocol_version() {
+        let socket = Path::new("/nonexistent");
+        for (requested, expected) in [
+            ("2025-06-18", "2025-06-18"),
+            ("2024-11-05", "2024-11-05"),
+            ("2026-01-01", "2025-06-18"),
+            ("", "2025-06-18"),
+        ] {
+            let message = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": requested, "capabilities": {}},
+            });
+            let answer = handle(&message, socket);
+            assert_eq!(
+                answer["result"]["protocolVersion"], expected,
+                "requested {requested:?}"
+            );
+            assert_eq!(
+                answer["result"]["capabilities"]["tools"]["listChanged"],
+                false
+            );
+            assert_eq!(answer["result"]["serverInfo"]["name"], "ide-terminal");
+        }
+    }
+
+    #[test]
+    fn the_initialized_notification_gets_no_answer() {
+        let socket = Path::new("/nonexistent");
+        let message = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        assert!(handle(&message, socket).is_null());
+    }
+
+    #[test]
+    fn ping_answers_with_an_empty_result() {
+        let socket = Path::new("/nonexistent");
+        let message = json!({"jsonrpc": "2.0", "id": 3, "method": "ping"});
+        let answer = handle(&message, socket);
+        assert_eq!(answer["id"], 3);
+        assert_eq!(answer["result"], json!({}));
+    }
+
+    #[test]
+    fn tools_list_offers_the_four_terminal_tools() {
+        let socket = Path::new("/nonexistent");
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let answer = handle(&message, socket);
+        let tools = answer["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 4);
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "ide_terminal_list",
+                "ide_terminal_active",
+                "ide_terminal_tail_lines",
+                "ide_terminal_tail_calls",
+            ]
+        );
+        for tool in tools {
+            assert!(
+                tool["inputSchema"].is_object(),
+                "{} has no inputSchema",
+                tool["name"]
+            );
+        }
+        let tail_lines = &tools[2]["inputSchema"]["properties"];
+        assert_eq!(tail_lines["ide_terminal_id"]["type"], "string");
+        assert_eq!(tail_lines["lines"]["type"], "integer");
+        assert_eq!(tail_lines["lines"]["minimum"], 1);
+        assert_eq!(tail_lines["lines"]["maximum"], 2000);
+        let tail_calls = &tools[3]["inputSchema"]["properties"];
+        assert_eq!(tail_calls["ide_terminal_id"]["type"], "string");
+        assert_eq!(tail_calls["calls"]["type"], "integer");
+        assert_eq!(tail_calls["calls"]["minimum"], 1);
+        assert_eq!(tail_calls["calls"]["maximum"], 200);
+    }
+
+    #[test]
+    fn an_unknown_method_is_a_method_not_found_error() {
+        let socket = Path::new("/nonexistent");
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "no/such/method"});
+        let answer = handle(&message, socket);
+        assert_eq!(answer["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn an_unknown_tool_is_an_invalid_params_error() {
+        let socket = Path::new("/nonexistent");
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "no_such_tool", "arguments": {}},
+        });
+        let answer = handle(&message, socket);
+        assert_eq!(answer["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn a_tool_call_is_answered_by_the_ide_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("ipc.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(request["method"], "list");
+            writeln!(
+                stream,
+                r#"{{"id":1,"result":{{"terminals":[{{"id":1,"title":"bash","alive":true}}]}}}}"#
+            )
+            .unwrap();
+        });
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "ide_terminal_list", "arguments": {}},
+        });
+        let answer = handle(&message, &socket);
+        server.join().unwrap();
+        assert_eq!(answer["result"]["isError"], false);
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("terminals"), "got {text:?}");
+    }
+
+    #[test]
+    fn a_tool_call_without_the_ide_answers_not_running() {
+        let socket = missing_socket();
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "ide_terminal_list", "arguments": {}},
+        });
+        let answer = handle(&message, &socket);
+        assert_eq!(answer["result"]["isError"], true);
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("not running"), "got {text:?}");
+    }
+}

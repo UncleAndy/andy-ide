@@ -6,6 +6,7 @@ members = [
     "crates/ide-syntax",
     "crates/ide-lsp",
     "crates/ide-jsonrpc",
+    "crates/ide-mcp",
     "crates/ide-agents",
     "crates/ide-term",
     "crates/ide-git",
