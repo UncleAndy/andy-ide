@@ -1,6 +1,7 @@
 //! The MCP server for the IDE's terminal state: a stdio binary speaking
-//! JSON-RPC 2.0 with Content-Length framing (the same wire as LSP), exposing
-//! four `ide_terminal_*` tools that ask the IDE over its Unix socket.
+//! JSON-RPC 2.0 over newline-delimited messages (MCP's own wire, not LSP's
+//! Content-Length framing), exposing four `ide_terminal_*` tools that ask
+//! the IDE over its Unix socket.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -9,6 +10,11 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+/// The next id for a request to the IDE. Unique per process, so a response
+/// left over from a timed-out request can never be taken for a newer one:
+/// the IDE answers by id, and every request used to be `1`.
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The four tools: (name, description, input schema).
 static TOOLS: LazyLock<[(&str, &str, Value); 4]> = LazyLock::new(|| {
@@ -213,7 +219,8 @@ fn call_ide(socket: &Path, method: &str, params: Value) -> Value {
             "isError": true,
         });
     }
-    let request = json!({ "id": 1, "method": method, "params": params });
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let request = json!({ "id": id, "method": method, "params": params });
     if let Err(error) = writeln!(stream, "{request}") {
         return json!({
             "content": [{"type": "text", "text": format!("cannot write to andy-ide: {error}")}],
@@ -258,6 +265,36 @@ fn call_ide(socket: &Path, method: &str, params: Value) -> Value {
     })
 }
 
+/// Serves one MCP session: reads newline-delimited JSON-RPC messages and
+/// writes the answers back the same way.
+///
+/// MCP's stdio transport is one bare JSON object per line — not the
+/// `Content-Length` framing LSP uses. A server that waited for a length
+/// header deadlocked against every real client: the client sent a line and
+/// waited for the answer, the server waited for a header that never came.
+fn serve(reader: &mut impl BufRead, writer: &mut impl Write, socket: &Path) -> anyhow::Result<()> {
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => return Ok(()), // EOF: the client closed stdin
+            Ok(_) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let message: Value = match serde_json::from_str(line.trim()) {
+            Ok(message) => message,
+            Err(error) => {
+                eprintln!("ide-mcp: message is not JSON: {error}");
+                return Ok(());
+            }
+        };
+        let answer = handle(&message, socket);
+        if !answer.is_null() {
+            writeln!(writer, "{answer}")?;
+            writer.flush()?;
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let socket = std::env::args()
         .nth(1)
@@ -267,24 +304,8 @@ fn main() -> anyhow::Result<()> {
             std::process::exit(2);
         });
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
-    loop {
-        match ide_jsonrpc::framing::read_message(&mut reader) {
-            Ok(Some(message)) => {
-                let answer = handle(&message, &socket);
-                if !answer.is_null() {
-                    ide_jsonrpc::framing::write_message(&mut stdout, &answer)?;
-                }
-            }
-            Ok(None) => break,
-            Err(error) => {
-                eprintln!("ide-mcp: {error}");
-                break;
-            }
-        }
-    }
-    Ok(())
+    let stdout = std::io::stdout();
+    serve(&mut stdin.lock(), &mut stdout.lock(), &socket)
 }
 
 #[cfg(test)]
@@ -436,6 +457,47 @@ mod tests {
     }
 
     #[test]
+    fn two_calls_carry_different_ids() {
+        // The regression this test holds: every request used to be `id: 1`, and
+        // a response left over from a timed-out request was then taken by the
+        // next call — the answers came back rotated. A unique id per request
+        // makes the IDE's by-id matching safe.
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("ipc.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(line.trim()).unwrap();
+                seen.push(request["id"].as_u64().unwrap());
+                writeln!(
+                    stream,
+                    "{{\"id\":{},\"result\":{{}}}}",
+                    seen.last().unwrap()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "ide_terminal_list", "arguments": {}},
+        });
+        let _ = handle(&message, &socket);
+        let _ = handle(&message, &socket);
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 2, "the server saw {seen:?}");
+        assert_ne!(seen[0], seen[1], "the ids must differ: {seen:?}");
+    }
+
+    #[test]
     fn a_string_terminal_id_is_forwarded_as_the_number_the_ide_expects() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("ipc.sock");
@@ -536,5 +598,53 @@ mod tests {
         assert_eq!(answer["result"]["isError"], true);
         let text = answer["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("not running"), "got {text:?}");
+    }
+
+    #[test]
+    fn the_wire_is_newline_delimited_json_not_content_length() {
+        // The regression this test holds: MCP stdio is one bare JSON object per
+        // line, and a server that waited for a Content-Length header (the LSP
+        // habit) deadlocked against every real client.
+        let socket = Path::new("/nonexistent");
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}}}\n";
+        let mut reader = std::io::Cursor::new(input.as_bytes());
+        let mut output = Vec::new();
+        serve(&mut reader, &mut output, socket).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(
+            !text.contains("Content-Length"),
+            "LSP framing leaked into the MCP wire: {text:?}"
+        );
+        assert!(text.ends_with('\n'), "the answer is not a line: {text:?}");
+        let answer: Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(answer["id"], 1);
+        assert_eq!(answer["result"]["protocolVersion"], "2025-06-18");
+    }
+
+    #[test]
+    fn several_messages_are_answered_in_order() {
+        let socket = Path::new("/nonexistent");
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n";
+        let mut reader = std::io::Cursor::new(input.as_bytes());
+        let mut output = Vec::new();
+        serve(&mut reader, &mut output, socket).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "one line per request: {lines:?}");
+        assert!(lines[0].contains("\"id\":1"), "got {lines:?}");
+        assert!(lines[1].contains("\"id\":2"), "got {lines:?}");
+    }
+
+    #[test]
+    fn a_notification_gets_no_line() {
+        let socket = Path::new("/nonexistent");
+        let input = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
+        let mut reader = std::io::Cursor::new(input.as_bytes());
+        let mut output = Vec::new();
+        serve(&mut reader, &mut output, socket).unwrap();
+        assert!(
+            output.is_empty(),
+            "a notification must not be answered: {output:?}"
+        );
     }
 }
