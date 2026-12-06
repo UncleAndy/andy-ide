@@ -44,7 +44,7 @@
         # exist where the program runs. Every Linux desktop has them; the wrapper below hands them over.
         windowed = pkgs.rustPlatform.buildRustPackage {
           pname = "andy-ide";
-          version = "0.1.0";
+          version = "0.2.0";
           # The source the build is hashed on: the crates and the lock file. The flake itself is left out,
           # or every edit of this file — even a comment — changes the hash and rebuilds the whole program.
           src = pkgs.lib.cleanSourceWith {

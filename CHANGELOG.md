@@ -4,18 +4,68 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] — 2026-12-06
 
-- A context compaction the agent runs on its own initiative is now visible while it runs: a row in the
-  conversation that says the summary is being written, the foot naming the silence instead of blaming the
-  agent for it, and the message field held until it ends — a message typed into a conversation that is being
-  rewritten under it was a message nobody answered. Both spellings of the fact are read: the protocol's own
-  `compaction_update` and the `_meta.hermes.compaction` Hermes sends, whose Python SDK has no such type yet.
+The window's terminals are readable by the agent now: `ide-terminal` is an MCP server inside the
+window itself, reached over streamable HTTP on the docker bridge — no separate binary to copy into a
+project, no socket to keep alive. The rest is the work between the two releases: the menu and the
+palette of a standard editor, a settings dialog, a project tree that writes, a terminal whose
+selection follows the text, and an agent panel that keeps its conversations where they belong.
+
+### Editor
+
+- The project tree creates, renames and deletes files and folders.
+- A file opened from the tree, or picked in Quick open, brings the editor forward.
+
+### Window and menus
+
+- A menu bar as in a standard editor: File, Edit, View, Go, Terminal, Panels, Help.
+- The command palette on `Ctrl+Shift+P` and `F1` — every command of the window in one list.
+- The window follows the VS Code palette and its proportions.
+- Settings are a dialog with sections of their own — View, Editor, Panels, Tools, Agents, Keys and
+  About — and the interface scale is a row of sizes rather than a slider.
+- A panel put away comes back to the leaf it was taken from.
+
+### Terminal
+
+- The selection follows the text while the shell prints, and while the scrollback moves under the
+  wheel; `Ctrl+C` reaches the program instead of the window.
+- The agent reads the window's terminals: `ide_terminal_list`, `ide_terminal_active`,
+  `ide_terminal_tail_lines` and `ide_terminal_tail_calls`. The server lives in the window itself and
+  the session names it by URL, so nothing is copied into the project and no socket is left in it.
+
+### Agent
+
+- The conversation list holds this project's conversations, and only the ones opened here.
+- A typed `/stop` ends the running answer, and a stopped answer leaves its line in the conversation.
+- A context compaction the agent runs on its own initiative is visible while it runs: a row that says
+  the summary is being written, the foot naming the silence instead of blaming the agent for it, and
+  the message field held until it ends — a message typed into a conversation that is being rewritten
+  under it was a message nobody answered. Both spellings of the fact are read: the protocol's own
+  `compaction_update` and the `_meta.hermes.compaction` Hermes sends.
+- A model change clears a turn the agent lost when it restarted.
+
+### Git and language servers
+
+- The commit list refreshes after a push, and a history row shows five names and counts the rest, so
+  a tag is not pushed out by the branches.
+- A language server that crashed is noticed and started again instead of being waited on.
+
+### Launch
+
 - A launch that starts in the home — which is where a desktop launcher puts every program — opens the
   newest recent project that no other window has, and keeps one of its own
-  (`~/andy-ide/projects/default`) for when they are all open. One project, one window: a project already
-  open elsewhere is refused instead of being edited twice. Not in `v0.1.0`; it goes out with the next
-  version.
+  (`~/andy-ide/projects/default`) for when they are all open. One project, one window: a project
+  already open elsewhere is refused instead of being edited twice.
+
+### Not in this release
+
+- A file opened on a version from a commit, and a diff against an arbitrary base.
+- Regular expressions in the project search.
+- Reassigning the keys (the table is read-only).
+- The five language servers beyond rust-analyzer are not bundled; they are looked up in `PATH`.
+- The macOS bundle is ad-hoc signed unless a Developer ID is in the repository's secrets, and not
+  notarised unless a notary profile is too — the README says what that costs on first launch.
 
 ## [0.1.0] — 2026-11-04
 
@@ -105,4 +155,5 @@ what is not in it is listed at the end.
 - The macOS bundle is ad-hoc signed unless a Developer ID is in the repository's secrets, and not
   notarised unless a notary profile is too — the README says what that costs on first launch.
 
+[0.2.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.2.0
 [0.1.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.1.0
