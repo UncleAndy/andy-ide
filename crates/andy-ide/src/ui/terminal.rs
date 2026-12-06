@@ -17,6 +17,9 @@ use ide_term::mouse;
 /// remainder, or clicking in one would extend the highlight in the other.
 struct Pane {
     session: Session,
+    /// The stable id the IPC answers name this pane by. Never reused: a pane
+    /// keeps it even when the panes before it are closed and the tabs renumber.
+    id: u64,
     /// What the tab says.
     title: String,
     /// The text the user has picked out with the mouse, if any.
@@ -40,9 +43,10 @@ struct Pane {
 }
 
 impl Pane {
-    fn new(session: Session, title: String) -> Self {
+    fn new(session: Session, id: u64, title: String) -> Self {
         Self {
             session,
+            id,
             title,
             selection: None,
             dragging: false,
@@ -54,12 +58,27 @@ impl Pane {
     }
 }
 
+/// One terminal pane, as the IPC `list` answer sees it.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(serde::Serialize)]
+pub struct TerminalInfo {
+    /// The stable id, the same one `ide_terminal_id` names.
+    pub id: u64,
+    /// What the tab says.
+    pub title: String,
+    /// Whether the shell is still running.
+    pub alive: bool,
+}
+
 /// A terminal tab: one session, or the reason it could not start.
 pub struct Terminal {
     /// The sessions, in the order of their tabs.
     panes: Vec<Pane>,
     /// Which of them is in front.
     active: usize,
+    /// The id the next pane will be given. Only ever grows, so a closed pane's
+    /// id is never handed out again.
+    next_id: u64,
     pub error: Option<String>,
     cols: u16,
     rows: u16,
@@ -156,6 +175,7 @@ impl Terminal {
         Self {
             panes: Vec::new(),
             active: 0,
+            next_id: 1,
             error: None,
             cols: 80,
             rows: 24,
@@ -205,7 +225,9 @@ impl Terminal {
                 // Numbered from the start: the dock tab is called `Terminal`, and two
                 // things with one name cannot be told apart by the tests or the eye.
                 let title = String::new();
-                self.panes.push(Pane::new(session, title));
+                let id = self.next_id;
+                self.next_id += 1;
+                self.panes.push(Pane::new(session, id, title));
                 self.active = self.panes.len() - 1;
                 self.renumber();
                 self.error = None;
@@ -248,6 +270,87 @@ impl Terminal {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn active_pane(&self) -> usize {
         self.active
+    }
+
+    /// The stable id of the pane at `index`, if there is one.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pane_id(&self, index: usize) -> Option<u64> {
+        self.panes.get(index).map(|pane| pane.id)
+    }
+
+    /// The stable id of the pane in front.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn active_id(&self) -> Option<u64> {
+        self.pane().map(|pane| pane.id)
+    }
+
+    /// Where the pane with this id stands, if it is still open.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pane_index(&self, id: u64) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.id == id)
+    }
+
+    /// Every pane, as the IPC `list` answer sees it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn list(&self) -> Vec<TerminalInfo> {
+        self.panes
+            .iter()
+            .map(|pane| TerminalInfo {
+                id: pane.id,
+                title: pane.title.clone(),
+                alive: pane.session.is_alive(),
+            })
+            .collect()
+    }
+
+    /// Answers an IPC request about the terminals.
+    ///
+    /// Methods: `list` (every pane), `active` (the pane in front, or null when
+    /// none is open), `tail_lines` and `tail_calls` (the tail of one pane's
+    /// session, named by `ide_terminal_id` or the active one when the id is
+    /// absent). `truncated` says the content held more than was asked for.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn answer_ipc(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        match method {
+            "list" => Ok(serde_json::json!({ "terminals": self.list() })),
+            "active" => Ok(serde_json::json!({ "id": self.active_id() })),
+            "tail_lines" => {
+                let pane = self.pane_for(params)?;
+                let lines = count_param(params, "lines", 1, 2000)?;
+                let text = pane.session.tail_lines(lines);
+                let truncated = pane.session.tail_lines(lines + 1) != text;
+                Ok(serde_json::json!({ "text": text, "truncated": truncated }))
+            }
+            "tail_calls" => {
+                let pane = self.pane_for(params)?;
+                let calls = count_param(params, "calls", 1, 200)?;
+                let text = pane.session.tail_calls(calls);
+                let truncated = pane.session.tail_calls(calls + 1) != text;
+                Ok(serde_json::json!({ "text": text, "truncated": truncated }))
+            }
+            _ => Err(format!("unknown method: {method}")),
+        }
+    }
+
+    /// The pane an IPC request names: the one `ide_terminal_id` points at, or
+    /// the active one when the id is absent.
+    fn pane_for(&self, params: &serde_json::Value) -> Result<&Pane, String> {
+        match params.get("ide_terminal_id") {
+            None => self.pane().ok_or_else(|| "no terminal is open".to_owned()),
+            Some(id) => {
+                let id = id
+                    .as_u64()
+                    .ok_or_else(|| "ide_terminal_id must be a number".to_owned())?;
+                let index = self
+                    .pane_index(id)
+                    .ok_or_else(|| format!("no terminal with id {id}"))?;
+                Ok(&self.panes[index])
+            }
+        }
     }
 
     /// The bytes typed this frame, taken out of egui's events.
@@ -1159,6 +1262,25 @@ impl Terminal {
     }
 }
 
+/// The value of a count parameter, checked against its range.
+fn count_param(
+    params: &serde_json::Value,
+    name: &str,
+    min: u64,
+    max: u64,
+) -> Result<usize, String> {
+    let value = params
+        .get(name)
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| format!("{name} must be a number"))?;
+    if !(min..=max).contains(&value) {
+        return Err(format!(
+            "{name} must be between {min} and {max}, got {value}"
+        ));
+    }
+    Ok(value as usize)
+}
+
 /// A terminal colour, with the palette the terminal world expects.
 fn colour(value: vt100::Color) -> egui::Color32 {
     match value {
@@ -1925,6 +2047,367 @@ mod panes {
         terminal.close_pane(0);
         assert_eq!(terminal.pane_count(), 0);
         assert_eq!(terminal.contents(), "");
+        terminal.restart();
+    }
+}
+
+#[cfg(test)]
+mod ipc {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(terminal: &Terminal, needle: &str) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if terminal.contents().contains(needle) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        false
+    }
+
+    #[test]
+    fn new_panes_get_unique_stable_ids() {
+        let mut terminal = Terminal::new();
+        terminal.ensure_started(80, 24);
+        let first = terminal.pane_id(0).expect("no id for the first pane");
+        terminal.new_pane();
+        let second = terminal.pane_id(1).expect("no id for the second pane");
+        assert_ne!(first, second, "two panes were given the same id");
+        assert_eq!(terminal.pane_id(0), Some(first));
+        assert_eq!(terminal.pane_id(1), Some(second));
+        terminal.restart();
+    }
+
+    #[test]
+    fn closing_a_pane_does_not_renumber_the_ids() {
+        let mut terminal = Terminal::new();
+        terminal.ensure_started(80, 24);
+        let first = terminal.pane_id(0).unwrap();
+        terminal.new_pane();
+        let second = terminal.pane_id(1).unwrap();
+        terminal.close_pane(0);
+        assert_eq!(terminal.pane_count(), 1);
+        assert_eq!(
+            terminal.pane_id(0),
+            Some(second),
+            "the surviving pane was renumbered"
+        );
+        assert_ne!(second, first);
+        terminal.restart();
+    }
+
+    #[test]
+    fn active_id_follows_the_active_pane() {
+        let mut terminal = Terminal::new();
+        terminal.ensure_started(80, 24);
+        let first = terminal.pane_id(0).unwrap();
+        assert_eq!(terminal.active_id(), Some(first));
+        terminal.new_pane();
+        let second = terminal.pane_id(1).unwrap();
+        assert_eq!(terminal.active_id(), Some(second));
+        // Closing the active pane moves the active to the one that remains.
+        terminal.close_pane(1);
+        assert_eq!(terminal.active_id(), Some(first));
+        terminal.restart();
+    }
+
+    #[test]
+    fn pane_index_finds_a_pane_by_id() {
+        let mut terminal = Terminal::new();
+        terminal.ensure_started(80, 24);
+        let first = terminal.pane_id(0).unwrap();
+        terminal.new_pane();
+        let second = terminal.pane_id(1).unwrap();
+        assert_eq!(terminal.pane_index(first), Some(0));
+        assert_eq!(terminal.pane_index(second), Some(1));
+        assert_eq!(terminal.pane_index(999_999), None);
+        terminal.restart();
+    }
+
+    #[test]
+    fn list_reports_id_title_and_alive_for_every_pane() {
+        let mut terminal = Terminal::new();
+        terminal.ensure_started(80, 24);
+        let first = terminal.pane_id(0).unwrap();
+        terminal.new_pane();
+        let second = terminal.pane_id(1).unwrap();
+        let list = terminal.list();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, first);
+        assert_eq!(list[1].id, second);
+        assert!(list.iter().all(|info| info.alive), "a fresh shell is alive");
+        assert!(
+            list.iter().all(|info| !info.title.is_empty()),
+            "a pane has no title"
+        );
+        terminal.restart();
+    }
+
+    #[test]
+    fn answer_ipc_lists_the_terminals() {
+        let mut terminal = Terminal::new();
+        terminal.ensure_started(80, 24);
+        let first = terminal.pane_id(0).unwrap();
+        terminal.new_pane();
+        let second = terminal.pane_id(1).unwrap();
+        let answer = terminal
+            .answer_ipc("list", &serde_json::json!({}))
+            .expect("list failed");
+        let terminals = answer.get("terminals").expect("no terminals key");
+        let ids: Vec<u64> = terminals
+            .as_array()
+            .expect("terminals is not a list")
+            .iter()
+            .map(|row| row["id"].as_u64().expect("no id in a row"))
+            .collect();
+        assert_eq!(ids, vec![first, second]);
+        terminal.restart();
+    }
+
+    #[test]
+    fn answer_ipc_names_the_active_terminal() {
+        let mut terminal = Terminal::new();
+        terminal.ensure_started(80, 24);
+        let first = terminal.pane_id(0).unwrap();
+        let answer = terminal
+            .answer_ipc("active", &serde_json::json!({}))
+            .expect("active failed");
+        assert_eq!(answer["id"].as_u64(), Some(first));
+        terminal.restart();
+    }
+
+    #[test]
+    fn answer_ipc_active_with_no_panes_is_null() {
+        let terminal = Terminal::new();
+        let answer = terminal
+            .answer_ipc("active", &serde_json::json!({}))
+            .expect("active failed");
+        assert!(answer["id"].is_null(), "no panes: the id must be null");
+    }
+
+    #[test]
+    fn answer_ipc_tails_lines_of_the_named_terminal() {
+        let mut terminal = Terminal::new();
+        // `sh`'s prompt is a single line; the default shell's prompt (a leading
+        // newline and `\[ \]` markers) would be the last line of the content
+        // and eat the tail.
+        terminal.shell = "sh".to_owned();
+        terminal.ensure_started(80, 24);
+        let id = terminal.pane_id(0).unwrap();
+        terminal
+            .write(b"for i in 1 2 3 4 5; do echo LINE-$i; done\n")
+            .unwrap();
+        assert!(wait_for(&terminal, "LINE-5"), "the shell said nothing");
+        let answer = terminal
+            .answer_ipc(
+                "tail_lines",
+                &serde_json::json!({ "ide_terminal_id": id, "lines": 2 }),
+            )
+            .expect("tail_lines failed");
+        let text = answer["text"].as_str().expect("no text");
+        // The shell's prompt is the last line of the content, so the tail of
+        // two lines is `LINE-5` and the prompt — the last output line is there
+        // and the first one is not.
+        assert!(
+            text.contains("LINE-5") && !text.contains("LINE-1"),
+            "the tail did not end at the last lines: {text:?}"
+        );
+        assert_eq!(
+            answer["truncated"].as_bool(),
+            Some(true),
+            "five lines were cut to two"
+        );
+        // More than there are: everything, and nothing was cut.
+        let answer = terminal
+            .answer_ipc(
+                "tail_lines",
+                &serde_json::json!({ "ide_terminal_id": id, "lines": 100 }),
+            )
+            .expect("tail_lines failed");
+        assert_eq!(answer["truncated"].as_bool(), Some(false));
+        assert!(
+            answer["text"].as_str().unwrap().contains("LINE-1"),
+            "a tail of everything lost the first lines"
+        );
+        terminal.restart();
+    }
+
+    #[test]
+    fn answer_ipc_tail_lines_defaults_to_the_active_terminal() {
+        let mut terminal = Terminal::new();
+        // `sh`'s prompt is a single line; the default shell's prompt (a leading
+        // newline and `\[ \]` markers) would be the last line of the content
+        // and eat the tail.
+        terminal.shell = "sh".to_owned();
+        terminal.ensure_started(80, 24);
+        let first = terminal.pane_id(0).unwrap();
+        terminal.write(b"echo FIRST-ONLY\n").unwrap();
+        assert!(
+            wait_for(&terminal, "FIRST-ONLY"),
+            "the first shell said nothing"
+        );
+        terminal.new_pane();
+        terminal.write(b"echo SECOND-ONLY\n").unwrap();
+        assert!(
+            wait_for(&terminal, "SECOND-ONLY"),
+            "the second shell said nothing"
+        );
+        // No id: the active pane answers.
+        let answer = terminal
+            .answer_ipc("tail_lines", &serde_json::json!({ "lines": 2 }))
+            .expect("tail_lines failed");
+        let text = answer["text"].as_str().expect("no text");
+        assert!(
+            text.contains("SECOND-ONLY"),
+            "the active pane did not answer: {text:?}"
+        );
+        assert!(
+            !text.contains("FIRST-ONLY"),
+            "a hidden pane answered: {text:?}"
+        );
+        // The named pane answers its own screen.
+        let answer = terminal
+            .answer_ipc(
+                "tail_lines",
+                &serde_json::json!({ "ide_terminal_id": first, "lines": 2 }),
+            )
+            .expect("tail_lines failed");
+        let text = answer["text"].as_str().expect("no text");
+        assert!(
+            text.contains("FIRST-ONLY"),
+            "the named pane did not answer: {text:?}"
+        );
+        terminal.restart();
+    }
+
+    #[test]
+    fn answer_ipc_tails_calls_of_the_named_terminal() {
+        let mut terminal = Terminal::new();
+        // `sh`'s prompt is a single line; the default shell's prompt (a leading
+        // newline and `\[ \]` markers) would be the last line of the content
+        // and eat the tail.
+        terminal.shell = "sh".to_owned();
+        terminal.ensure_started(80, 24);
+        let id = terminal.pane_id(0).unwrap();
+        // Each call prints thirty lines, so the previous call's marks are pushed
+        // into the scrollback before the next line is entered and the marks
+        // stand at distinct positions. The echo of the command holds
+        // `CALL-1-$i` literally, so waiting for `CALL-1-30` waits for the
+        // output, not for the echoed command line.
+        terminal
+            .write(b"for i in $(seq -w 1 30); do echo CALL-1-$i; done\n")
+            .unwrap();
+        assert!(wait_for(&terminal, "CALL-1-30"), "the shell said nothing");
+        terminal
+            .write(b"for i in $(seq -w 1 30); do echo CALL-2-$i; done\n")
+            .unwrap();
+        assert!(wait_for(&terminal, "CALL-2-30"), "the shell said nothing");
+        terminal
+            .write(b"for i in $(seq -w 1 30); do echo CALL-3-$i; done\n")
+            .unwrap();
+        assert!(wait_for(&terminal, "CALL-3-30"), "the shell said nothing");
+        let answer = terminal
+            .answer_ipc(
+                "tail_calls",
+                &serde_json::json!({ "ide_terminal_id": id, "calls": 2 }),
+            )
+            .expect("tail_calls failed");
+        let text = answer["text"].as_str().expect("no text");
+        assert!(
+            text.contains("CALL-2-30") && text.contains("CALL-3-30"),
+            "the tail did not end at the last calls: {text:?}"
+        );
+        assert!(
+            !text.contains("CALL-1-01"),
+            "the tail reached before the requested calls: {text:?}"
+        );
+        assert_eq!(
+            answer["truncated"].as_bool(),
+            Some(true),
+            "three calls were cut to two"
+        );
+        // More than there are: everything, and nothing was cut.
+        let answer = terminal
+            .answer_ipc(
+                "tail_calls",
+                &serde_json::json!({ "ide_terminal_id": id, "calls": 10 }),
+            )
+            .expect("tail_calls failed");
+        assert_eq!(answer["truncated"].as_bool(), Some(false));
+        assert!(
+            answer["text"].as_str().unwrap().contains("CALL-1-01"),
+            "a tail of everything lost the first call"
+        );
+        terminal.restart();
+    }
+
+    #[test]
+    fn answer_ipc_rejects_bad_lines_calls_and_unknown_ids() {
+        let mut terminal = Terminal::new();
+        terminal.ensure_started(80, 24);
+        let id = terminal.pane_id(0).unwrap();
+        assert!(
+            terminal
+                .answer_ipc(
+                    "tail_lines",
+                    &serde_json::json!({ "ide_terminal_id": id, "lines": 0 })
+                )
+                .is_err(),
+            "lines 0 is outside 1..=2000"
+        );
+        assert!(
+            terminal
+                .answer_ipc(
+                    "tail_lines",
+                    &serde_json::json!({ "ide_terminal_id": id, "lines": 2001 })
+                )
+                .is_err(),
+            "lines 2001 is outside 1..=2000"
+        );
+        assert!(
+            terminal
+                .answer_ipc(
+                    "tail_lines",
+                    &serde_json::json!({ "ide_terminal_id": 999_999, "lines": 2 })
+                )
+                .is_err(),
+            "an unknown id must be an error"
+        );
+        assert!(
+            terminal
+                .answer_ipc(
+                    "tail_calls",
+                    &serde_json::json!({ "ide_terminal_id": id, "calls": 0 })
+                )
+                .is_err(),
+            "calls 0 is outside 1..=200"
+        );
+        assert!(
+            terminal
+                .answer_ipc(
+                    "tail_calls",
+                    &serde_json::json!({ "ide_terminal_id": id, "calls": 201 })
+                )
+                .is_err(),
+            "calls 201 is outside 1..=200"
+        );
+        assert!(
+            terminal
+                .answer_ipc(
+                    "tail_calls",
+                    &serde_json::json!({ "ide_terminal_id": 999_999, "calls": 2 })
+                )
+                .is_err(),
+            "an unknown id must be an error"
+        );
+        assert!(
+            terminal
+                .answer_ipc("no_such_method", &serde_json::json!({}))
+                .is_err(),
+            "an unknown method must be an error"
+        );
         terminal.restart();
     }
 }
