@@ -9,6 +9,7 @@
 //! is, whether it is interactive and how wide it is. On a pipe they turn colours off,
 //! refuse to start, or wrap at 80 columns forever.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,9 @@ pub mod link;
 /// How many lines above the screen are kept: enough to scroll back through a test run,
 /// small enough that a chatty program cannot eat memory.
 pub const SCROLLBACK: usize = 2000;
+
+/// How many entered lines are remembered for `tail_calls`.
+pub const INPUT_MARKS: usize = 200;
 
 /// One terminal session: a child process, its pty and the screen it painted.
 /// Something to tell when the screen has changed.
@@ -40,6 +44,13 @@ pub struct Session {
     /// Whom the reader tells, once an interface has said.
     watcher: Arc<Mutex<Option<Change>>>,
     size: PtySize,
+    /// Where in the scrollback each entered line began, newest last.
+    ///
+    /// A mark is the scrollback length at the moment the `\r`/`\n` of an entered
+    /// line was written: the echo is not parsed yet, so the position points at
+    /// the prompt line, and a tail from there includes the prompt, the command
+    /// and everything printed after it.
+    input_marks: Arc<Mutex<VecDeque<usize>>>,
 }
 
 impl Session {
@@ -159,6 +170,7 @@ impl Session {
             alive,
             watcher,
             size,
+            input_marks: Arc::new(Mutex::new(VecDeque::new())),
         })
     }
 
@@ -236,7 +248,29 @@ impl Session {
     /// Sends bytes as if typed.
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
         self.writer.write_all(bytes).context("cannot write")?;
-        self.writer.flush().context("cannot flush")
+        self.writer.flush().context("cannot flush")?;
+        for &byte in bytes {
+            if byte == b'\r' || byte == b'\n' {
+                // The echo of the line is not parsed yet, so the scrollback
+                // length points at the prompt line: a tail from here includes
+                // the prompt, the command and everything printed after it.
+                let pos = self
+                    .parser
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .screen()
+                    .scrollback_len();
+                let mut marks = self
+                    .input_marks
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                if marks.len() == INPUT_MARKS {
+                    marks.pop_front();
+                }
+                marks.push_back(pos);
+            }
+        }
+        Ok(())
     }
 
     /// Tells the child how big its terminal now is.
@@ -419,6 +453,31 @@ impl Session {
         let all: Vec<&str> = trimmed.lines().collect();
         let start = all.len().saturating_sub(n);
         all[start..].join("\n")
+    }
+
+    /// The screen contents from the Nth-last line the user entered (the command
+    /// and its output), trimmed like `contents()`. Empty when nothing was entered.
+    ///
+    /// The marks are recorded in `write()` at each `\r`/`\n` of the input, so
+    /// the answer is not limited to the visible screen. Known limits: a mark
+    /// older than the scrollback capacity clamps to the start of what is left.
+    pub fn tail_calls(&self, n: usize) -> String {
+        let pos = {
+            let marks = self
+                .input_marks
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let index = marks.len().saturating_sub(n);
+            marks.get(index).copied()
+        };
+        let Some(pos) = pos else {
+            return String::new();
+        };
+        let all = self.full_contents();
+        let total = all.lines().count();
+        let start = pos.clamp(0, total);
+        let lines: Vec<&str> = all.lines().skip(start).map(str::trim_end).collect();
+        trimmed(lines)
     }
 
     /// Whether the child is still running.

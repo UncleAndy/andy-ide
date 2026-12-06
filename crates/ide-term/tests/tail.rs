@@ -110,3 +110,116 @@ fn the_scrollback_is_walked_in_screenfuls() {
         session.contents()
     );
 }
+
+/// Waits until the screen holds `needle`, or gives up.
+fn wait_for(session: &Session, needle: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if session.contents().contains(needle) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// Waits until the screen holds `needle` and then stops changing.
+///
+/// A command's answer is not complete when its last line appears: the shell
+/// still has to draw the next prompt. The mark for the next command is taken
+/// from the scrollback at the moment its `\n` is written, so the test must not
+/// write it until the previous command has fully settled.
+fn wait_for_settled(session: &Session, needle: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = String::new();
+    let mut stable = 0;
+    while Instant::now() < deadline {
+        let now = session.contents();
+        if !now.contains(needle) {
+            stable = 0;
+        } else if now == last {
+            stable += 1;
+            if stable >= 5 {
+                return;
+            }
+        } else {
+            stable = 0;
+        }
+        last = now;
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never settled with {needle}: {:?}", session.contents());
+}
+
+/// An interactive shell with a prompt of its own: a leading newline (so the
+/// screen scrolls between commands) and a plain `$ `, independent of the
+/// machine's PS1.
+fn shell_with_prompt(cols: u16, rows: u16) -> Session {
+    Session::spawn(
+        "bash",
+        &["-c".to_owned(), "PS1='\\n$ ' exec bash --norc".to_owned()],
+        cols,
+        rows,
+    )
+    .expect("a session starts")
+}
+
+#[test]
+fn the_tail_starts_at_the_nth_last_entered_command() {
+    let mut session = shell_with_prompt(80, 3);
+    assert!(
+        wait_for(&session, "$"),
+        "no prompt: {:?}",
+        session.contents()
+    );
+
+    session
+        .write(b"echo one\n")
+        .expect("the write goes through");
+    wait_for_settled(&session, "one");
+    session
+        .write(b"echo two\n")
+        .expect("the write goes through");
+    wait_for_settled(&session, "two");
+
+    let one = session.tail_calls(1);
+    assert!(
+        one.contains("echo two"),
+        "the last command is missing: {one:?}"
+    );
+    assert!(
+        one.lines().any(|line| line.trim_end() == "two"),
+        "the last command's output is missing: {one:?}"
+    );
+    assert!(
+        !one.contains("echo one"),
+        "the first command leaked into the last call: {one:?}"
+    );
+
+    let both = session.tail_calls(2);
+    assert!(
+        both.contains("echo one") && both.contains("echo two"),
+        "the two commands are not both there: {both:?}"
+    );
+
+    assert_eq!(session.tail_calls(0), "", "zero calls is an empty answer");
+
+    let all = session.tail_calls(100);
+    assert!(
+        all.contains("echo one") && all.contains("echo two"),
+        "more calls than there are clamps to the oldest mark: {all:?}"
+    );
+    session.kill();
+}
+
+#[test]
+fn nothing_entered_means_an_empty_tail() {
+    let mut session = shell_with_prompt(80, 3);
+    assert!(
+        wait_for(&session, "$"),
+        "no prompt: {:?}",
+        session.contents()
+    );
+    assert_eq!(session.tail_calls(1), "", "no input, no tail");
+    session.kill();
+}
