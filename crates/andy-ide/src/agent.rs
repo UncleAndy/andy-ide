@@ -277,6 +277,8 @@ enum Reply {
     Event(AgentEvent),
     /// The session could not be started, or the worker gave up.
     Failed(String),
+    /// The agent refused this project: starting it again asks the same question.
+    Refused(String),
     /// What the desk said about one notification: the id it took it under, or why it refused.
     Told {
         title: String,
@@ -563,6 +565,10 @@ pub struct AgentState {
     /// Set while `start` is being called by the reconnection, so a manual start and a
     /// retry do not share the same attempt count.
     reconnecting: bool,
+    /// The agent refused this project: a start that ended so is not a crash to answer with
+    /// another attempt, and the words of the refusal stay on screen instead of being replaced
+    /// by "reconnecting…" five times over.
+    refused: bool,
     /// When the session last became ready: a crash after a long healthy run is not part
     /// of a crash loop, and the attempts are forgiven.
     connected_at: Option<Instant>,
@@ -673,6 +679,7 @@ impl Default for AgentState {
             attempts: 0,
             retry_at: None,
             reconnecting: false,
+            refused: false,
             connected_at: None,
             #[cfg(test)]
             connects: 0,
@@ -843,11 +850,13 @@ impl AgentState {
             return;
         }
         // A start a person asked for begins a new run of attempts; a retry keeps counting
-        // the crashes it is answering.
+        // the crashes it is answering. A refusal belongs to the attempt it was said in, so a
+        // start here is a person asking again, and it gets a fresh hearing.
         if !self.reconnecting {
             self.attempts = 0;
             self.retry_at = None;
         }
+        self.refused = false;
         self.reconnecting = false;
         let Some(root) = self.root.clone() else {
             self.status = "no project: an agent has nowhere to work".to_owned();
@@ -1737,7 +1746,11 @@ impl AgentState {
                 Err(TryRecvError::Disconnected) => {
                     self.worker = None;
                     self.busy = false;
-                    self.schedule_reconnect();
+                    // A worker that refused the project did not crash: another attempt is the
+                    // same question, and the loop it made hid the reason behind "reconnecting…".
+                    if !self.refused {
+                        self.schedule_reconnect();
+                    }
                     return;
                 }
             }
@@ -1922,6 +1935,15 @@ impl AgentState {
                 self.status = error;
                 self.busy = false;
                 self.connecting = false;
+            }
+            Reply::Refused(error) => {
+                // The reason stays where a person can read it: nothing overwrites it with a
+                // countdown, because nothing is going to try again on its own.
+                self.transcript.push(Line::Note(error.clone()));
+                self.status = error;
+                self.busy = false;
+                self.connecting = false;
+                self.refused = true;
             }
             Reply::Told { title, told } => {
                 // What the desk did is said in the window as well as in the log: the person was
@@ -2203,7 +2225,15 @@ fn work(
     ) {
         Ok(session) => session,
         Err(error) => {
-            let _ = replies.send(Reply::Failed(format!("{error}")));
+            // A refusal and a crash are two different pieces of news: one is answered by
+            // starting again, the other only by doing something about the project.
+            let refused = error.downcast_ref::<ide_agents::Refused>().is_some();
+            let said = format!("{error}");
+            let _ = replies.send(if refused {
+                Reply::Refused(said)
+            } else {
+                Reply::Failed(said)
+            });
             return;
         }
     };

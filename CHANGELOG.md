@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Agent
+
+- A project the agent cannot reach is refused with the reason, not with a loop. An agent running
+  in a container sees the paths mounted into it, not the whole disk; a project outside them is
+  answered at `session/new` with a refusal. That refusal reached the panel as "did not answer
+  within 60 s" — the connection thread's own words never left the wire record — and the panel
+  started the agent again five times over, replacing the reason with a countdown. The refusal now
+  arrives as itself: the folder, the agent's own words, and the reason a folder can be refused.
+  Nothing retries it; Start still asks again, because that is a person asking.
+
 ## [0.2.1] — 2026-12-07
 
 A patch release for the terminal tools the agent reads over MCP: they went quiet whenever the window

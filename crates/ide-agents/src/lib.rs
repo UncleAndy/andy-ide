@@ -22,6 +22,7 @@ pub mod registry;
 pub mod session;
 pub mod wire;
 
+pub use acp::Refused;
 pub use command::{parse as parse_command, parse_named, quote as quote_command};
 pub use protocol::{
     AccountUsage, AgentCommand, ChoiceOption, ChoiceRequest, Compaction, CompactionPhase,

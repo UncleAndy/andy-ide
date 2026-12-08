@@ -403,6 +403,12 @@ impl Session {
         let child = Arc::new(Mutex::new(started.child));
         // The thread that speaks to the agent gets a share of the process: it is the one watching for it.
         let driven = Arc::clone(&child);
+        // Why the thread stopped, if it did: a closed channel and an agent still thinking look
+        // the same while the handshake is awaited, and only that thread knows which it was.
+        let stopped: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+        // A refusal said inside the handshake: that closure's error type is the protocol's own,
+        // so the words are kept here rather than being carried as themselves through `?`.
+        let refused: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
         let cwd = root.to_path_buf();
         let driver = {
@@ -414,6 +420,8 @@ impl Session {
             let steps = progress.clone();
             let wire = Arc::clone(&wire);
             let record = Arc::clone(&wire);
+            let stopped = Arc::clone(&stopped);
+            let refused = Arc::clone(&refused);
             std::thread::Builder::new()
                 .name("acp-sdk".to_owned())
                 .spawn(move || {
@@ -435,11 +443,17 @@ impl Session {
                         resume,
                         cwd,
                         mcp,
+                        refused,
                     ));
                     if let Err(error) = outcome {
                         // Said into the record and not into a log this crate does not have: whoever reads
                         // the record afterwards is the one who needs to know the connection ended.
                         record.note(&format!("the connection to the agent ended: {error}"));
+                        if let Ok(mut stopped) = stopped.lock()
+                            && stopped.is_none()
+                        {
+                            *stopped = Some(error);
+                        }
                     }
                 })
                 .context("starting the thread that speaks to the agent")?
@@ -447,7 +461,20 @@ impl Session {
 
         let ready = match ready_rx.recv_timeout(HANDSHAKE) {
             Ok(ready) => ready,
-            Err(_) => {
+            // The thread that speaks to the agent is gone. It leaves its reason behind, and the
+            // reason is what a person needs: "did not answer" was the panel's answer to every
+            // failure, a refusal included, and it named neither the folder nor the cause.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = driver.join();
+                if let Some(words) = refused.lock().ok().and_then(|mut said| said.take()) {
+                    return Err(anyhow::Error::new(Refused { words }));
+                }
+                match stopped.lock().ok().and_then(|mut said| said.take()) {
+                    Some(error) => return Err(error),
+                    None => anyhow::bail!("{} ended before the conversation opened", spec.name),
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 let _ = driver;
                 anyhow::bail!(
                     "{} did not answer within {}s",
@@ -828,6 +855,7 @@ async fn converse(
     resume: Option<String>,
     cwd: PathBuf,
     mcp: Option<String>,
+    refused: Arc<Mutex<Option<String>>>,
 ) -> anyhow::Result<()> {
     let watched = Arc::clone(&child);
     let words = note_the_agent_words(stderr, Arc::clone(&wire), Some(complaints));
@@ -1008,19 +1036,25 @@ async fn converse(
                         // An id the agent no longer knows is not a failure to report: the person wanted a
                         // conversation here, and the panel is not the place for a rumour about an old one.
                         Err(_) => {
-                            let answer = cx
-                                .send_request(fresh_conversation(&cwd, mcp.as_deref()))
-                                .block_task()
-                                .await?;
+                            let answer = opened_here(
+                                cx.send_request(fresh_conversation(&cwd, mcp.as_deref()))
+                                    .block_task()
+                                    .await,
+                                &cwd,
+                                &refused,
+                            )?;
                             (session_of(&answer)?, false, session_state(&answer))
                         }
                     }
                 }
                 None => {
-                    let answer = cx
-                        .send_request(fresh_conversation(&cwd, mcp.as_deref()))
-                        .block_task()
-                        .await?;
+                    let answer = opened_here(
+                        cx.send_request(fresh_conversation(&cwd, mcp.as_deref()))
+                            .block_task()
+                            .await,
+                        &cwd,
+                        &refused,
+                    )?;
                     let opened = session_of(&answer)?;
                     (opened, false, session_state(&answer))
                 }
@@ -1329,6 +1363,65 @@ fn words_of(error: &agent_client_protocol::Error) -> String {
 /// A refusal in the protocol's own words.
 fn refusal(code: ErrorCode, message: &str) -> agent_client_protocol::Error {
     agent_client_protocol::Error::new(code.into(), message.to_owned())
+}
+
+/// A start the agent refused: the project is not one it can work in.
+///
+/// Its own error kind, because the answer to it is not another attempt: an agent that
+/// answered `session/new` with a refusal has looked at the project and said no, and the
+/// panel that starts it again asks the same question. It is carried out of the connection
+/// thread as itself so the panel can tell a refusal from a crash.
+#[derive(Debug)]
+pub struct Refused {
+    /// What to tell the person: the folder, and the agent's own words.
+    pub words: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.words)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The answer to `session/new`, or the refusal kept where the start can read it.
+///
+/// Inside the handshake the error type is the protocol's own, and `?` turns anything into an
+/// internal error with the message buried in its data: the words of the refusal are kept in the
+/// slot instead, and the error returned here only stops the handshake.
+fn opened_here(
+    answer: Result<serde_json::Value, agent_client_protocol::Error>,
+    cwd: &std::path::Path,
+    refused: &Arc<Mutex<Option<String>>>,
+) -> Result<serde_json::Value, agent_client_protocol::Error> {
+    match answer {
+        Ok(answer) => Ok(answer),
+        Err(error) => {
+            let words = refusal_words(cwd, &error);
+            if let Ok(mut said) = refused.lock() {
+                *said = Some(words.clone());
+            }
+            Err(refusal(ErrorCode::InternalError, &words))
+        }
+    }
+}
+
+/// Why a conversation could not be opened, in words that name the folder.
+///
+/// The agent's own answer is a code and a sentence about the request — `invalid_params`
+/// names neither the project nor anything a person can do. The one cause a panel can see
+/// for itself is the folder: an agent that runs in a container reaches a fixed set of
+/// paths, and a project outside them is refused exactly like this.
+fn refusal_words(cwd: &std::path::Path, error: &agent_client_protocol::Error) -> String {
+    format!(
+        "the agent would not open a session in {}: {}. An agent can only work in the folders \
+         it can reach — one running in a container sees the paths mounted into it, not the \
+         whole disk — and a project outside them is refused this way. Move the project under \
+         a folder the agent can read, or give the agent this one.",
+        cwd.display(),
+        words_of(error)
+    )
 }
 
 /// The conversation the agent opened, out of its own answer.

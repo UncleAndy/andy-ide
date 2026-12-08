@@ -47,6 +47,41 @@ fn text_of(events: &[Event]) -> String {
 }
 
 #[test]
+fn a_project_the_agent_refuses_is_named_in_the_failure() {
+    // An agent in a container reaches a fixed set of paths, and a project outside them is
+    // refused with `invalid_params` — a code that names neither the folder nor anything a
+    // person can do about it. The failure has to carry both, and be recognisable as a refusal
+    // rather than as a crash: the panel answers a crash by starting the agent again.
+    let dir = project();
+    let mut spec = stand_in();
+    spec.env.insert(
+        "ACP_TEST_REFUSE_NEW".to_owned(),
+        "this folder is not mounted".to_owned(),
+    );
+    let error = match Session::start(&spec, dir.path(), PermissionPolicy::Deny) {
+        Ok(_) => panic!("the stand-in refuses this project"),
+        Err(error) => error,
+    };
+    assert!(
+        error.downcast_ref::<ide_agents::Refused>().is_some(),
+        "a refusal has to be told apart from a crash: {error:?} / chain: {:?}",
+        error
+            .chain()
+            .map(|one| format!("{one:?}"))
+            .collect::<Vec<_>>()
+    );
+    let words = format!("{error}");
+    assert!(
+        words.contains(&dir.path().display().to_string()),
+        "the folder is not named: {words}"
+    );
+    assert!(
+        words.contains("this folder is not mounted"),
+        "the agent's own words are missing: {words}"
+    );
+}
+
+#[test]
 fn a_turn_can_be_stopped_without_ending_the_session() {
     // The person stops the answer, not the agent. The turn ends with the agent's own
     // word for it, and the conversation is still there to be used afterwards — which is

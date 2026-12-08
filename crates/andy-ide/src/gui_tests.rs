@@ -8503,6 +8503,63 @@ mod the_agent_panel {
     }
 
     #[test]
+    fn a_project_the_agent_refuses_is_not_started_again() {
+        // A project outside the folders the agent can reach is refused, not crashed: the agent
+        // answered, and another attempt asks it the same question. The loop that used to follow
+        // replaced the reason with a countdown, so a person never learned what was wrong.
+        let Some(mut gui) =
+            with_agent_env(&[("ACP_TEST_REFUSE_NEW", "this folder is not mounted")])
+        else {
+            println!("the stand-in agent is not built: the check was skipped");
+            return;
+        };
+        let root = gui._project.path().to_path_buf();
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+        gui.settle();
+        gui.harness.get_by_label("Start").click();
+        wait(&mut gui, "the refusal reaching the panel", |gui| {
+            gui.app()
+                .state
+                .agent
+                .status
+                .contains("would not open a session")
+        });
+
+        let status = gui.app().state.agent.status.clone();
+        assert!(
+            status.contains(&root.display().to_string()),
+            "the refusal does not name the folder: {status}"
+        );
+        assert!(
+            status.contains("this folder is not mounted"),
+            "the refusal does not carry the agent's own words: {status}"
+        );
+
+        // Nothing comes round again: no countdown, no second attempt, and the reason stays.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        gui.settle();
+        gui.settle();
+        assert!(
+            !gui.app().state.agent.waiting_to_reconnect(),
+            "the panel went back to the agent that refused the project"
+        );
+        assert!(
+            !gui.app().state.agent.running(),
+            "an agent is running after it refused the project"
+        );
+        assert!(
+            gui.app()
+                .state
+                .agent
+                .status
+                .contains("would not open a session"),
+            "the reason was replaced: {}",
+            gui.app().state.agent.status
+        );
+    }
+
+    #[test]
     fn the_agent_can_be_stopped_while_it_keeps_trying_to_come_back() {
         // A command that cannot start leaves the panel in a loop: an attempt, a wait, an attempt
         // again. Between one attempt and the next there is no process at all, and a `Start` there

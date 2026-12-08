@@ -536,6 +536,17 @@ fn main() {
                 }));
             }
             "session/new" => {
+                // A project the agent cannot work in: a real one answers `session/new` with
+                // `invalid_params` and a sentence about the request, which is all a person
+                // gets — the panel is what has to name the folder.
+                if let Ok(why) = std::env::var("ACP_TEST_REFUSE_NEW") {
+                    send(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32602, "message": why}
+                    }));
+                    continue;
+                }
                 resumed = false;
                 session_name = "stand-in-session".to_owned();
                 if let Ok(mut fresh) = FRESH.lock()
