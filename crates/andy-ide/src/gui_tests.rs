@@ -8557,6 +8557,38 @@ mod the_agent_panel {
             "the reason was replaced: {}",
             gui.app().state.agent.status
         );
+
+        // The refusal is a paragraph, and a paragraph laid out in the header's row runs past the
+        // edge of the window: it is given a line of its own, as many lines as it needs, inside
+        // the panel.
+        let line = gui
+            .app()
+            .state
+            .agent
+            .status_line_rect
+            .expect("the long status was not given a line of its own");
+        let panel = gui
+            .app()
+            .state
+            .agent
+            .shown_rect
+            .expect("the panel is on screen");
+        assert!(
+            line.width() <= panel.width() + 1.0,
+            "the status runs past the panel: {} wide in {}, and the end of it is unreadable",
+            line.width(),
+            panel.width()
+        );
+        assert!(
+            line.height() > 24.0,
+            "the status is still one line, so it was not wrapped: {line:?}"
+        );
+        let (content, window) = gui.app().state.agent.transcript_extent;
+        assert!(
+            content.x <= window.x,
+            "the refusal is wider than the conversation it was laid out in: \
+             content {content:?} against window {window:?}"
+        );
     }
 
     #[test]

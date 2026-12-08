@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format follows
   within 60 s" — the connection thread's own words never left the wire record — and the panel
   started the agent again five times over, replacing the reason with a countdown. The refusal now
   arrives as itself: the folder, the agent's own words, and the reason a folder can be refused.
-  Nothing retries it; Start still asks again, because that is a person asking.
+  Nothing retries it; Start still asks again, because that is a person asking. A status too long
+  for the header's row is drawn under it and wrapped, instead of running off the right edge.
 
 ## [0.2.1] — 2026-12-07
 

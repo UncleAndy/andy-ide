@@ -509,6 +509,10 @@ pub struct AgentState {
     /// shown in. Kept for the checks only — a bar a few words wide is what it measures.
     #[cfg(test)]
     pub transcript_extent: (egui::Vec2, egui::Vec2),
+    /// Where the status line was drawn when it did not fit the header's row: the check that asks
+    /// whether a long one stays inside the panel reads it.
+    #[cfg(test)]
+    pub status_line_rect: Option<egui::Rect>,
     /// The last figure the agent sent for each conversation, by session id, kept with the
     /// workspace.
     ///
@@ -664,6 +668,8 @@ impl Default for AgentState {
             all_sessions: false,
             #[cfg(test)]
             transcript_extent: (egui::Vec2::ZERO, egui::Vec2::ZERO),
+            #[cfg(test)]
+            status_line_rect: None,
             shown_rect: None,
             shown: false,
             started: None,

@@ -1238,6 +1238,10 @@ fn short_tokens(tokens: u64) -> String {
 /// protocol, and the list of them is never complete. The menu writes a command into the
 /// field — choosing `Hermes` fills in `hermes acp` — and the field is what runs.
 fn header(ui: &mut Ui, state: &mut AppState) {
+    // A status that does not fit the row is drawn under it, on as many lines as it needs. The
+    // refusal an agent answers a project with is a paragraph, and a paragraph laid out in a row
+    // runs past the edge of the window: the end of it is a fact nobody can read.
+    let mut under: Option<String> = None;
     ui.horizontal(|ui| {
         let chosen = state
             .agent
@@ -1307,7 +1311,12 @@ fn header(ui: &mut Ui, state: &mut AppState) {
                 1 => "..",
                 _ => ".",
             };
-            ui.weak(format!("{phase}{dots}"));
+            let said = format!("{phase}{dots}");
+            if room_for(ui, &said) {
+                ui.weak(said);
+            } else {
+                under = Some(said);
+            }
         } else {
             // The line of a turn in flight has to move, and to say the one thing the panel can see
             // of a long silence: how long it has been. A row sitting at `answering…` while the agent
@@ -1318,9 +1327,24 @@ fn header(ui: &mut Ui, state: &mut AppState) {
             if state.agent.busy {
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
             }
-            ui.weak(saying);
+            if room_for(ui, &saying) {
+                ui.weak(saying);
+            } else {
+                under = Some(saying);
+            }
         }
     });
+    if let Some(said) = under {
+        // The full width of the panel and as many lines as the words need: a status that runs
+        // off the right edge is a status nobody can read to the end.
+        let drawn = ui.add(egui::Label::new(egui::RichText::new(said).weak()).wrap());
+        #[cfg(test)]
+        {
+            state.agent.status_line_rect = Some(drawn.rect);
+        }
+        #[cfg(not(test))]
+        let _ = drawn;
+    }
     // The row of the name and the command is the desk the agent is set up at; a running
     // agent is not being set up — the fields are read-only then anyway — and the strip is
     // only a row the conversation did not ask for. It comes back when the agent stops,
