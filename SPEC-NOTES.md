@@ -89,6 +89,17 @@ match arms (`take`'s `AgentEvent::Image`, `transcript`'s `Line::Image`) and the 
   line). The product dependency on base64 (and `sha2 0.10`, whose source is present in the local
   registry cache) is card C4's to add, per P5; the in-crate SHA-256 fallback is validated by
   T4's published FIPS 180-2 vectors.
+- **S13.** (Rework, task `t_fac55281`.) `ImageEntry`'s `Debug` and `PartialEq` are **manual**,
+  not derived: the `Ready` texture is an opaque UI-thread artifact — the locked `egui 0.36.2`
+  re-exports `TextureHandle` from `epaint 0.36.2`, which declares it with manual `Clone`+`Drop`
+  only, no `Debug`, no `PartialEq` — so it is never formatted and never compared. Entries stand
+  equal when their content stands equal: same kept bytes and dimensions for `Ready`, same reason
+  and kept bytes for `Failed`; `Debug` names the standing and a byte count, never the bytes
+  themselves and never the texture. ARCH's `Ready { original, dimensions, texture }` shape is
+  untouched. `DecodeJob` derives `PartialEq` (its fields, `ImageRef` and `SessionGeneration`,
+  both carry it), which T5's `assert_eq!(cache.next_job(), None)` needs. `SaveFlow::open` with
+  no workspace root holds the **empty path** — A3's "no default exists" state, which the form
+  (card C6) says aloud while requiring an explicit directory; no directory is ever invented.
 
 ## Test map — one line per test, each naming its criterion
 
@@ -161,6 +172,70 @@ does not make. The reviewer (`t_de235466`) should judge the static side and the 
 above; the tester (`t_3d9799ea`) will meet the `notify-rust` wall first — when it does, that
 failure is triage's to route (a dependency fix predating this cycle), and only after it the
 RED of the frozen tests can be read. No test was skipped, ignored or weakened to get here (A8).
+
+## Rework (task `t_fac55281`): the skeleton compiles — the six errors, cured
+
+The reviewer gate (`t_de235466`, REVIEW.md run-30 verdict + run-31 addendum) returned the
+skeleton at `d20951a`: `cargo check -p andy-ide --all-targets` fails with six errors — two in
+the skeleton's own non-test code, four frozen-test/skeleton trait mismatches. This commit
+(parent `d20951a`) cures all six in `images.rs` and this file, touching no frozen region:
+
+1. `ImageEntry`: `#[derive(Clone, Debug)]` → `#[derive(Clone)]` + **manual** `Debug`/`PartialEq`
+   (S13). Cures E0277 at `images.rs:122` (`TextureHandle` implements no `Debug`) and the three
+   E0369 at `image_tests.rs:248/262/267` — `assert_eq!(cache.entry_of(..), None)` needs
+   `PartialEq`, and `assert_eq!` needs `Debug` on both sides; `{entry:?}` in T5/T12/T13/T14
+   panic messages is served by the manual `Debug`.
+2. `DecodeJob`: derives `PartialEq`. Cures E0369 at `image_tests.rs:230`
+   (`assert_eq!(cache.next_job(), None)`).
+3. `SaveFlow::open`: `default_directory.unwrap_or(Path::new(""))` — the explicit empty path
+   that carries A3's "no default exists" state (S13). Cures E0277 at `images.rs:374`
+   (`&Path: Default` does not exist).
+
+### The gate, re-executed by this rework (facts, commands, exit codes)
+
+`nix develop` is **not executable in this container** — re-verified this run: no `/nix` store,
+no nix binary anywhere on PATH or disk. (The reviewer's run-31 environment, which had nix
+2.34.8, is a different container; its addendum amends the routing note, not this container's
+reality.) The probe method REVIEW.md documents as reproducible was therefore used, as the
+original run had to: the rustup 1.100.1 toolchain through the host loader (`RUSTC` shim,
+`RUSTFLAGS="-Clink-self-contained=-linker"`, `ld.lld` shimmed to the system GNU ld,
+`CARGO_HOME` scratch-symlinked to the warm 1.9G registry, `--offline`), against a **scratch
+copy** of this commit's tree (never committed; no workspace file is touched by the probe) with
+the three **vendored, probe-only** third-party patches the reviewer's run-30 used
+(`[patch.crates-io]` adding the `zvariant` dependency each manifest forgot: notify-rust 4.18.2,
+atspi-proxies 0.13.0, accesskit_unix 0.21.1). The judged crates were `cargo clean -p`ed first
+and their fresh `Checking`/`Compiling` lines verified, per the rework card's cache-hazard
+protocol; the warm target dir is this cycle's first spec-author run's own (same container, same
+toolchain).
+
+1. `cargo check -p andy-ide --all-targets --offline` → **exit 0**: zero errors on the bin and
+   the test target (34.03s) — only dead-code warnings, the expected skeleton condition (the API
+   is declared, no consumer yet). The six errors are gone.
+2. `cargo test -p ide-agents --offline` → **exit 101, the right RED**: `35 passed; 1 failed;
+   0 ignored` — the failure is `acp::image_spec_tests::an_image_chunk_answers_as_one_image_event`
+   at `crates/ide-agents/src/acp.rs:1878` ("an image chunk the panel can show answers as an
+   event"), i.e. T15 red because `image_of` yields nothing; every pre-existing ide-agents test
+   green. One-for-one with run-30's and run-31's facts.
+3. `cargo test -p andy-ide --offline` → **exit 101, the intended RED**: `688 passed; 18 failed;
+   1 ignored; 0 filtered out` (9.86s of tests). The 18 failures are exactly this cycle's frozen
+   tests and nothing else — `image_tests::t01`…`t14` (all fourteen) and `image_gui_tests::{t11_a_save_into_an_existing_target_is_an_error_on_screen,
+   t14_nothing_received_is_a_missing_file_on_screen,
+   t16_an_image_line_renders_a_thumbnail_of_the_fitted_size,
+   t17_an_undecodable_format_is_named_on_screen}` — each failing on a placeholder's answer
+   (`fit_image` answers `Err`, `key` returns `[0; 32]`, the no-op cache never files an entry,
+   the save flow never leaves `Editing`, no thumbnail renders), never on a type mismatch: the
+   panics read "a JPEG payload has no entry at all", "the placeholder does not say the build
+   cannot decode this format", and their kin. The `1 ignored` is the pre-existing
+   `notify::try_the_desk::a_real_notification_reaches_the_desk` — `--ignored --list` proves it
+   is the crate's only ignored test, so no frozen test carries one. The 688 passing include
+   every other pre-existing andy-ide test: the skeleton changes no behaviour.
+
+The E0433 dependency wall run-30 met is a property of this container's rustup environment, not
+of the tree: the probe's three vendored patches exist only to get past it, and none of the six
+errors involves a patched crate — they are trait-resolution facts in workspace source, and so
+are their fixes. `nix develop --command cargo check/test` remains the gate of record
+(AGENTS.md); the reviewer card `t_de235466` re-executes it under the canonical environment when
+this card completes, per the rework card's acceptance gate.
 
 ## Frozen from this commit
 

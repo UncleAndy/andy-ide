@@ -109,7 +109,12 @@ pub fn format_name(mime: &str) -> String {
 
 /// One image's standing in the cache: `Pending` becomes `Ready` or `Failed`, and a repaint
 /// re-reads it — it never re-decodes (A2).
-#[derive(Clone, Debug)]
+///
+/// `Clone` is derived; `Debug` and `PartialEq` below are manual (S13): the `Ready` texture is
+/// an opaque UI-thread artifact — `egui::TextureHandle` implements neither trait — so it is
+/// never formatted and never compared. Two entries stand equal when their content stands
+/// equal: same kept bytes and dimensions for `Ready`, same reason and kept bytes for `Failed`.
+#[derive(Clone)]
 pub enum ImageEntry {
     /// Asked for; the worker has not answered yet.
     Pending,
@@ -139,6 +144,68 @@ impl ImageEntry {
     }
 }
 
+/// S13: entries compare by the standing they name. The texture a frame happened to upload is
+/// opaque and takes no part: whether the UI thread has uploaded one yet does not change what
+/// the entry is — the same decoded content in the same size.
+impl PartialEq for ImageEntry {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Pending, Self::Pending) => true,
+            (
+                Self::Ready {
+                    original: left_original,
+                    dimensions: left_dimensions,
+                    ..
+                },
+                Self::Ready {
+                    original: right_original,
+                    dimensions: right_dimensions,
+                    ..
+                },
+            ) => left_original == right_original && left_dimensions == right_dimensions,
+            (
+                Self::Failed {
+                    reason: left_reason,
+                    original: left_original,
+                },
+                Self::Failed {
+                    reason: right_reason,
+                    original: right_original,
+                },
+            ) => left_reason == right_reason && left_original == right_original,
+            _ => false,
+        }
+    }
+}
+
+/// S13: a diagnosis names the standing, the reason and how many bytes were kept — never the
+/// bytes themselves (an original can be 32 MiB) and never the texture, which carries no
+/// readable content at all.
+impl std::fmt::Debug for ImageEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pending => f.write_str("Pending"),
+            Self::Ready {
+                original,
+                dimensions,
+                ..
+            } => write!(
+                f,
+                "Ready {{ original: {} bytes, dimensions: {dimensions:?} }}",
+                original.len()
+            ),
+            Self::Failed { reason, original } => match original {
+                Some(bytes) => write!(
+                    f,
+                    "Failed {{ reason: {reason:?}, original: {} bytes }}",
+                    bytes.len()
+                ),
+                None => write!(f, "Failed {{ reason: {reason:?}, original: none }}"),
+            },
+        }
+    }
+}
+
 /// A cache insert that would have shown the wrong image: surfaced, never guessed (A2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CacheError {
@@ -147,8 +214,9 @@ pub enum CacheError {
 }
 
 /// One decode, handed to the worker side: nothing here borrows the cache or egui (ARCH, cache
-/// API).
-#[derive(Clone, Debug)]
+/// API). `PartialEq` (S13) is derived — a job is the image and the era it was asked in, both
+/// comparable — so a test can assert the queue holds nothing.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecodeJob {
     /// The line's image, exactly as received.
     pub image: ImageRef,
@@ -371,7 +439,11 @@ impl SaveFlow {
         // Skeleton (card C6): the prefill derivation is not written yet.
         let _ = (image, content_key);
         Self {
-            directory: default_directory.unwrap_or_default().to_path_buf(),
+            // A3/S13: with no workspace root there is no default directory — the empty path
+            // stands for "none chosen"; the form (card C6) says so and requires an explicit
+            // directory before any write. The placeholder names that state instead of
+            // inventing a directory.
+            directory: default_directory.unwrap_or(Path::new("")).to_path_buf(),
             filename: String::new(),
             state: SaveFlowState::Editing,
         }
