@@ -237,7 +237,7 @@ fn t11_a_save_into_an_existing_target_is_an_error_on_screen() {
     // A click on the thumbnail opens the form: directory and name on screen before any write
     // (A3).
     gui.harness
-        .query_by_label_contains("pic.png")
+        .query_by_label_contains("image pic.png")
         .expect("the thumbnail is on screen")
         .click();
     gui.settle();
