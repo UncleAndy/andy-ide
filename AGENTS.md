@@ -9,7 +9,10 @@ Load them before starting work. If your agent cannot load skills, ask the reposi
 
 ## Repository facts
 
-- Board for this repository: `<board-slug>`, one board per repository.
+- Board for this repository: `andy-ide`, one board per repository.
+- Repository path: `/home/andy/projects/RUST/andy-ide`; the container sees the same path.
+- Freeze zone: every file under `crates/*/tests/**` plus the tests `spec-author` adds in the current cycle. Inline `#[cfg(test)]` blocks stay with `coder`: 59 of 111 `.rs` files carry one, and freezing them literally would hand `spec-author` half the tree.
+- Build and test commands: `nix develop --command cargo test` from the workspace root; `nix develop --command cargo check --workspace --all-targets` for a build-only pass. There is no `cargo` outside the dev shell.
 - A cycle starts only on the owner's go-ahead; roles never start one themselves.
 - The board and its cards are the only coordination channel; do not coordinate through chat.
 
