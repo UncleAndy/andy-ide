@@ -351,15 +351,16 @@ impl App {
         // the leaf it already stands in, nothing else. A leaf the person put another
         // tab in front of keeps that choice until the conversation grows again.
         let lines = self.state.agent.transcript.len();
-        if lines > self.last_transcript_len && lines > 0 {
-            if let Some(path) = self.dock.find_tab(&Tab::Agent) {
-                let leaf_active = self
-                    .dock
-                    .leaf(path.node_path())
-                    .is_ok_and(|leaf| leaf.active == path.tab);
-                if !leaf_active {
-                    let _ = self.dock.set_active_tab(path);
-                }
+        if lines > self.last_transcript_len
+            && lines > 0
+            && let Some(path) = self.dock.find_tab(&Tab::Agent)
+        {
+            let leaf_active = self
+                .dock
+                .leaf(path.node_path())
+                .is_ok_and(|leaf| leaf.active == path.tab);
+            if !leaf_active {
+                let _ = self.dock.set_active_tab(path);
             }
         }
         self.last_transcript_len = lines;

@@ -10,12 +10,12 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::images::TranscriptImages;
 use ide_agents::{
     AgentCommand, ChoiceRequest, Compaction, CompactionPhase, ConfigOption, Event as AgentEvent,
     Mode, Model, PermissionPolicy, PermissionRequest, REASONING, Registry, Session, SessionInfo,
     THOUGHT_LEVEL, Usage, first_line,
 };
-use crate::images::TranscriptImages;
 
 /// How long the worker waits for the next thing before checking whether it was told to go.
 const PUMP: std::time::Duration = std::time::Duration::from_millis(20);

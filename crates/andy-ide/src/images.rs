@@ -43,9 +43,14 @@ pub const MAX_ENCODED_BYTES: usize = 32 * 1024 * 1024;
 
 /// The background decode budget, in milliseconds: a design target stated as a number (P8), not
 /// a measurement — no frozen test asserts a wall clock.
+// P8 records these as targets the spec deliberately leaves unmeasured, so no code path reads
+// them; the allow is per item, and removing it would mean inventing the wall clock P8 forbids.
+#[allow(dead_code)]
 pub const DECODE_BUDGET_MS: u64 = 100;
 
 /// The most image work one UI frame may carry, texture upload included: a design target (P8).
+// Same as above: a recorded frame budget with no measurement behind it (P8).
+#[allow(dead_code)]
 pub const FRAME_BUDGET_MS: u64 = 4;
 
 /// Which era of the transcript a decode belongs to: moved on when the transcript is cleared or
@@ -89,7 +94,9 @@ pub fn fit_image(
         return Err(FitError::InvalidLimits);
     }
     // Never upscale: the cap that binds is the narrower of the room, the height cap and 1.0.
-    let scale = 1.0f32.min(available_width / source_width as f32).min(height_cap / source_height as f32);
+    let scale = 1.0f32
+        .min(available_width / source_width as f32)
+        .min(height_cap / source_height as f32);
     Ok((source_width as f32 * scale, source_height as f32 * scale))
 }
 
@@ -135,6 +142,10 @@ pub fn format_name(mime: &str) -> String {
 #[derive(Clone)]
 pub enum ImageEntry {
     /// Asked for; the worker has not answered yet.
+    ///
+    /// The wait is tracked per line (S7), so nothing builds this standing yet; it stays part of
+    /// the enum because the save path, the equality below and the formatting below all name it.
+    #[allow(dead_code)]
     Pending,
     /// Decoded once: the original bytes (saved exactly as received, never re-encoded), their
     /// size, and the texture the UI thread uploaded — `None` until that upload, which is
@@ -316,7 +327,7 @@ pub fn run_decode_job(job: DecodeJob) -> DecodeResult {
                 outcome: DecodeOutcome::Failed {
                     reason: ImageFailure::InvalidBase64,
                 },
-            }
+            };
         }
     };
 
@@ -553,13 +564,14 @@ impl TranscriptImages {
     }
 
     /// Whether this line's decode is still on its way.
+    // The second half of S7's line-to-entry resolution. The panel's placeholder path reads the
+    // absence of an entry (`entry_of`) instead, so nothing calls it yet; per item, not crate-wide.
+    #[allow(dead_code)]
     pub fn is_pending(&self, image: &ImageRef) -> bool {
         if self.resolved.contains_key(image) || self.keyless.contains_key(image) {
             return false;
         }
-        self.waiting
-            .values()
-            .any(|lines| lines.contains(image))
+        self.waiting.values().any(|lines| lines.contains(image))
     }
 
     /// This line's standing, without any decode of our own: `None` until it has one.
@@ -571,6 +583,9 @@ impl TranscriptImages {
     }
 
     /// The next job for the worker side to run: `None` when there is nothing to do.
+    // S8's seam: the frozen tests drive the worker side of the queue by hand through it; a bin
+    // build without its test target has no other caller.
+    #[allow(dead_code)]
     pub fn next_job(&mut self) -> Option<DecodeJob> {
         let job = self.queued.pop_front()?;
         self.in_flight.push_back(job.clone());
@@ -650,6 +665,8 @@ impl TranscriptImages {
     }
 
     /// An entry by its content key.
+    // Read by the frozen cache tests; the panel resolves a line through `entry_of` instead.
+    #[allow(dead_code)]
     pub fn get(&self, key: &ContentKey) -> Option<&ImageEntry> {
         self.entries.get(key)
     }
@@ -667,6 +684,8 @@ impl TranscriptImages {
     }
 
     /// How many decode jobs this transcript has ever asked for.
+    // S5's counter, asserted by the frozen cache tests; no bin-build caller.
+    #[allow(dead_code)]
     pub fn decode_attempts(&self) -> usize {
         self.attempts
     }
@@ -819,11 +838,7 @@ impl SaveFlow {
 /// Writes exactly `original` to `directory`/`filename`, without replacing anything that already
 /// exists there: a uniquely created temporary file in the same directory, published without
 /// replace, cleaned up when the publish fails (A3, A4).
-pub fn save_original(
-    directory: &Path,
-    filename: &str,
-    original: &[u8],
-) -> Result<(), SaveError> {
+pub fn save_original(directory: &Path, filename: &str, original: &[u8]) -> Result<(), SaveError> {
     if !directory.is_dir() {
         return Err(SaveError::MissingDirectory);
     }
@@ -836,8 +851,8 @@ pub fn save_original(
     // A uniquely named temporary file in the same directory, written in full, then published
     // without replace: a temporary file that is never published is removed on drop, so a
     // failed publish can never leave one behind (A3/A4).
-    let mut tempfile = tempfile::NamedTempFile::new_in(directory)
-        .map_err(|_| SaveError::PermissionDenied)?;
+    let mut tempfile =
+        tempfile::NamedTempFile::new_in(directory).map_err(|_| SaveError::PermissionDenied)?;
     use std::io::Write as _;
     tempfile
         .write_all(original)
@@ -874,24 +889,28 @@ pub fn sanitize_filename(raw: &str) -> Option<String> {
 /// suggestion is.
 pub fn suggested_filename(image: &ImageRef, content_key: Option<&ContentKey>) -> Option<String> {
     // The agent's own name: usable, the suggestion; not usable, it falls through (S10).
-    if let Some(agent_name) = image.agent_filename.as_deref() {
-        if let Some(safe) = sanitize_filename(agent_name) {
-            return Some(safe);
-        }
+    if let Some(agent_name) = image.agent_filename.as_deref()
+        && let Some(safe) = sanitize_filename(agent_name)
+    {
+        return Some(safe);
     }
     // A usable leaf of the source URI. `data:` is not a source — its content is already the
     // payload, not a file — and yields nothing to prefill with.
-    if let Some(uri) = image.source_uri.as_deref() {
-        if !uri.starts_with("data:") {
-            let leaf = uri.rsplit('/').next().unwrap_or_default();
-            if let Some(safe) = sanitize_filename(leaf) {
-                return Some(safe);
-            }
+    if let Some(uri) = image.source_uri.as_deref()
+        && !uri.starts_with("data:")
+    {
+        let leaf = uri.rsplit('/').next().unwrap_or_default();
+        if let Some(safe) = sanitize_filename(leaf) {
+            return Some(safe);
         }
     }
     // The content's own name: twelve hex of the key and the MIME's extension.
     let key = content_key?;
-    let hex: String = key.iter().take(6).map(|byte| format!("{byte:02x}")).collect();
+    let hex: String = key
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let extension = match image.mime_type.as_str() {
         "image/png" => "png",
         "image/jpeg" => "jpg",
