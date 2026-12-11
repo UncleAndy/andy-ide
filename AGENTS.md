@@ -1,11 +1,12 @@
 # AGENTS.md — multi-stage development conveyor
 
-This repository is worked by a conveyor of specialist agents rather than one generalist. The rules are not repeated here: they live in two skills, which every role profile has installed.
+This repository is worked by a conveyor of specialist agents rather than one generalist. The rules an executor must obey live in one skill, and that skill is installed in every role profile.
 
-- `multiagent-pipeline` — role order, the artifact each stage owes, gates, ownership of files, cycle and board commands, failure triage, known pitfalls.
-- `executor-conventions` — what an executor must obey: frozen tests, no weakened assertions, turn budget, blocking a card with a checkable reason, what a test report must contain.
+- `executor-conventions` — frozen tests, no weakened assertions, turn budget, blocking a card with a checkable reason, what a test report must contain, and how triage decides who owns a failure.
 
-Load them before starting work. If your agent cannot load skills, ask the repository owner for the contract first and do not improvise it.
+Load it before starting work. If it cannot be loaded, stop and ask the repository owner for the contract instead of improvising.
+
+The operator's manual of the conveyor is a separate skill, `multiagent-pipeline`: role order, board and cycle commands, model placement, triage of the machinery itself. It is installed in the orchestrator's profile only. An executor neither has it nor needs it, and its absence is never a reason to block a card.
 
 ## Repository facts
 
