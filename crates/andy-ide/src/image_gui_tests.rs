@@ -115,15 +115,11 @@ fn image_line(encoded: &str, mime: &str, source: &str) -> Line {
 #[test]
 fn t16_an_image_line_renders_a_thumbnail_of_the_fitted_size() {
     let mut gui = Gui::new();
-    gui.app_mut()
-        .state
-        .agent
-        .transcript
-        .push(image_line(
-            &base64_of(&png_bytes(80, 640)),
-            "image/png",
-            "https://example.test/pictures/tall.png",
-        ));
+    gui.app_mut().state.agent.transcript.push(image_line(
+        &base64_of(&png_bytes(80, 640)),
+        "image/png",
+        "https://example.test/pictures/tall.png",
+    ));
     gui.settle();
     gui.pump_images();
     gui.settle();
@@ -149,15 +145,11 @@ fn t16_an_image_line_renders_a_thumbnail_of_the_fitted_size() {
 
     // A wide neighbour is fitted to the column the words wrap in, and never beyond it: the
     // scroll area's own width — which the panel records for its checks — is the measure.
-    gui.app_mut()
-        .state
-        .agent
-        .transcript
-        .push(image_line(
-            &base64_of(&png_bytes(640, 80)),
-            "image/png",
-            "https://example.test/pictures/wide.png",
-        ));
+    gui.app_mut().state.agent.transcript.push(image_line(
+        &base64_of(&png_bytes(640, 80)),
+        "image/png",
+        "https://example.test/pictures/wide.png",
+    ));
     gui.settle();
     gui.pump_images();
     gui.settle();
@@ -188,15 +180,11 @@ fn t17_an_undecodable_format_is_named_on_screen() {
     // A JPEG by its magic numbers, which a PNG-only build must refuse to decode (P7).
     let jpeg: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F'];
     let mut gui = Gui::new();
-    gui.app_mut()
-        .state
-        .agent
-        .transcript
-        .push(image_line(
-            &base64_of(jpeg),
-            "image/jpeg",
-            "https://example.test/photos/cat.jpg",
-        ));
+    gui.app_mut().state.agent.transcript.push(image_line(
+        &base64_of(jpeg),
+        "image/jpeg",
+        "https://example.test/photos/cat.jpg",
+    ));
     gui.settle();
     gui.pump_images();
     gui.settle();
@@ -221,15 +209,11 @@ fn t11_a_save_into_an_existing_target_is_an_error_on_screen() {
         b"the person's own pic.png",
     )
     .expect("the existing target");
-    gui.app_mut()
-        .state
-        .agent
-        .transcript
-        .push(image_line(
-            &base64_of(&png_bytes(80, 640)),
-            "image/png",
-            "https://example.test/photos/pic.png",
-        ));
+    gui.app_mut().state.agent.transcript.push(image_line(
+        &base64_of(&png_bytes(80, 640)),
+        "image/png",
+        "https://example.test/photos/pic.png",
+    ));
     gui.settle();
     gui.pump_images();
     gui.settle();
@@ -254,8 +238,8 @@ fn t11_a_save_into_an_existing_target_is_an_error_on_screen() {
     gui.harness
         .query_by_label_contains("already exists")
         .expect("the form does not say the target already exists");
-    let kept = std::fs::read(gui.project.path().join("pic.png"))
-        .expect("the existing target was deleted");
+    let kept =
+        std::fs::read(gui.project.path().join("pic.png")).expect("the existing target was deleted");
     assert_eq!(
         kept, b"the person's own pic.png",
         "an existing target was overwritten"
@@ -267,11 +251,11 @@ fn t11_a_save_into_an_existing_target_is_an_error_on_screen() {
 #[test]
 fn t14_nothing_received_is_a_missing_file_on_screen() {
     let mut gui = Gui::new();
-    gui.app_mut()
-        .state
-        .agent
-        .transcript
-        .push(image_line("", "image/png", "https://example.test/gone/ref.png"));
+    gui.app_mut().state.agent.transcript.push(image_line(
+        "",
+        "image/png",
+        "https://example.test/gone/ref.png",
+    ));
     gui.settle();
     gui.pump_images();
     gui.settle();

@@ -113,8 +113,8 @@ fn t02_fit_image_caps_the_height_at_240() {
     }
 
     // A tall image in a narrow column: the width binds first, and the cap holds anyway.
-    let (_, h) = fit_image((80, 640), 20.0, HEIGHT_CAP)
-        .expect("a tall image in a narrow column fits");
+    let (_, h) =
+        fit_image((80, 640), 20.0, HEIGHT_CAP).expect("a tall image in a narrow column fits");
     assert!(
         h <= HEIGHT_CAP + 0.01,
         "even in a narrow column the cap does not hold: {h}"
@@ -162,16 +162,16 @@ fn t04_the_content_key_is_sha256_of_the_original_bytes() {
     assert_eq!(
         key(b"abc"),
         [
-            186, 120, 22, 191, 143, 1, 207, 234, 65, 65, 64, 222, 93, 174, 34, 35, 176, 3, 97,
-            163, 150, 23, 122, 156, 180, 16, 255, 97, 242, 0, 21, 173
+            186, 120, 22, 191, 143, 1, 207, 234, 65, 65, 64, 222, 93, 174, 34, 35, 176, 3, 97, 163,
+            150, 23, 122, 156, 180, 16, 255, 97, 242, 0, 21, 173
         ],
         "SHA-256(\"abc\") is not the FIPS 180-2 vector"
     );
     assert_eq!(
         key(b""),
         [
-            227, 176, 196, 66, 152, 252, 28, 20, 154, 251, 244, 200, 153, 111, 185, 36, 39,
-            174, 65, 228, 100, 155, 147, 76, 164, 149, 153, 27, 120, 82, 184, 85
+            227, 176, 196, 66, 152, 252, 28, 20, 154, 251, 244, 200, 153, 111, 185, 36, 39, 174,
+            65, 228, 100, 155, 147, 76, 164, 149, 153, 27, 120, 82, 184, 85
         ],
         "SHA-256(\"\") is not the FIPS 180-2 vector"
     );
@@ -181,7 +181,11 @@ fn t04_the_content_key_is_sha256_of_the_original_bytes() {
         key(b"same"),
         "the same bytes answer with two keys"
     );
-    assert_ne!(key(b"abc"), key(b"abd"), "different bytes answer with one key");
+    assert_ne!(
+        key(b"abc"),
+        key(b"abd"),
+        "different bytes answer with one key"
+    );
 }
 
 /// T5 (A2, card C4): one decode per content, across repeated requests and repaints.
@@ -301,7 +305,11 @@ fn t07_the_suggestion_follows_the_priority_and_the_mime() {
     // Else a usable leaf of the URI.
     assert_eq!(
         suggested_filename(
-            &of(None, Some("https://example.test/a/b/sunset.png"), "image/png"),
+            &of(
+                None,
+                Some("https://example.test/a/b/sunset.png"),
+                "image/png"
+            ),
             Some(&empty)
         ),
         Some("sunset.png".to_owned()),
@@ -335,7 +343,10 @@ fn t07_the_suggestion_follows_the_priority_and_the_mime() {
     );
     // An agent name that is not a usable leaf is stripped to its leaf, not dropped.
     assert_eq!(
-        suggested_filename(&of(Some("notes/../pic.png"), None, "image/png"), Some(&empty)),
+        suggested_filename(
+            &of(Some("notes/../pic.png"), None, "image/png"),
+            Some(&empty)
+        ),
         Some("pic.png".to_owned()),
         "an agent name with path components is not stripped to its leaf"
     );
@@ -431,8 +442,7 @@ fn t11_a_save_that_cannot_happen_says_so() {
         "an existing target is not the error it must be: {:?}",
         flow.state()
     );
-    let kept = std::fs::read(dir.path().join("pic.png"))
-        .expect("the existing target was deleted");
+    let kept = std::fs::read(dir.path().join("pic.png")).expect("the existing target was deleted");
     assert_eq!(
         kept, b"the person's own pic.png",
         "an existing target was overwritten"
@@ -463,8 +473,8 @@ fn t12_broken_payloads_fail_with_named_reasons() {
     // A PNG whose every chunk is well formed but whose header claims a zero width: the
     // dimensions are refused from the header, before any pixel is allocated (ARCH, limits).
     let zero_width: Vec<u8> = vec![
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 0, 0, 0, 0, 1,
-        8, 6, 0, 0, 0, 240, 215, 175, 183, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 0, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 240, 215, 175, 183, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
 
     for (case, encoded, reason, saveable) in [

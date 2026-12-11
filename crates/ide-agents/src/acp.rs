@@ -1877,19 +1877,18 @@ mod image_spec_tests {
     fn an_image_chunk_answers_as_one_image_event() {
         let settings = Arc::new(Mutex::new(SessionState::default()));
 
-        let image_chunk = SessionUpdate::AgentMessageChunk(ContentChunk::new(
-            ContentBlock::Image(
-                ImageContent::new("aGVsbG8=", "image/png")
-                    .uri("https://example.test/pictures/sunset.png".to_owned()),
-            ),
-        ));
+        let image_chunk = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Image(
+            ImageContent::new("aGVsbG8=", "image/png")
+                .uri("https://example.test/pictures/sunset.png".to_owned()),
+        )));
         let event = event_of(&image_chunk, &settings)
             .expect("an image chunk the panel can show answers as an event");
         let Event::Image(payload) = event else {
             panic!("the image chunk answered as {event:?}, not an image event");
         };
         assert_eq!(
-            payload.encoded_data.as_ref(), "aGVsbG8=",
+            payload.encoded_data.as_ref(),
+            "aGVsbG8=",
             "the received base64 text is not carried verbatim"
         );
         assert_eq!(
@@ -1908,11 +1907,11 @@ mod image_spec_tests {
 
         // The text of the same message still answers as text: both kinds of chunk answer as
         // themselves, in the order they arrived.
-        let text_chunk = SessionUpdate::AgentMessageChunk(ContentChunk::new(
-            ContentBlock::Text(TextContent::new("here is the plot")),
-        ));
-        let event = event_of(&text_chunk, &settings)
-            .expect("a text chunk still answers as an event");
+        let text_chunk = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+            TextContent::new("here is the plot"),
+        )));
+        let event =
+            event_of(&text_chunk, &settings).expect("a text chunk still answers as an event");
         let Event::Text(text) = event else {
             panic!("the text chunk answered as {event:?}, not a text event");
         };
