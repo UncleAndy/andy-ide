@@ -7,6 +7,11 @@ mod editor;
 mod git;
 #[cfg(test)]
 mod gui_tests;
+#[cfg(test)]
+mod image_gui_tests;
+#[cfg(test)]
+mod image_tests;
+mod images;
 mod log;
 mod lsp;
 mod mcp;

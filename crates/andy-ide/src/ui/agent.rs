@@ -1524,6 +1524,14 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                     );
                                 });
                             }
+                            // Spec skeleton (task `t_c79217ee`, card C5): an image line draws a
+                            // thumbnail of its fitted size — clickable to save the original
+                            // bytes — or a placeholder that keeps the source visible. The
+                            // drawing is C5's to write; until it does, the line renders
+                            // nothing and the frozen image tests stay red.
+                            Line::Image(image) => {
+                                let _ = image;
+                            }
                             Line::Thinking(thought) => {
                                 // The id is the block's place in the conversation, not the length
                                 // of what was thought: a restored conversation holds thoughts of

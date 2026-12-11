@@ -15,6 +15,7 @@ use ide_agents::{
     Mode, Model, PermissionPolicy, PermissionRequest, REASONING, Registry, Session, SessionInfo,
     THOUGHT_LEVEL, Usage, first_line,
 };
+use crate::images::TranscriptImages;
 
 /// How long the worker waits for the next thing before checking whether it was told to go.
 const PUMP: std::time::Duration = std::time::Duration::from_millis(20);
@@ -97,6 +98,25 @@ pub fn listed_name(name: &str) -> &str {
 /// The words of a line, whichever kind of line it is.
 impl Line {}
 
+/// An image the agent returned, as one line of the conversation (ARCH interfaces).
+///
+/// Only words and metadata — no texture, no float, no decoded pixel — so [`Line`] keeps the
+/// derives it has (`Clone, PartialEq, Eq, Debug`), and comparing or keeping a line never holds
+/// anything the renderer owns. The bytes stay the base64 text exactly as received; decoding is
+/// the cache's business, off the UI thread.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ImageRef {
+    /// The received base64 text, exactly as it came over the wire.
+    pub encoded_data: Arc<str>,
+    /// The supplied MIME type, exactly as it came.
+    pub mime_type: String,
+    /// The supplied URI, when there was one: shown as the image's source, never fetched.
+    pub source_uri: Option<String>,
+    /// An explicit filename a documented adapter supplied; `None` unless one really did (ARCH:
+    /// a name is not invented out of arbitrary `_meta`).
+    pub agent_filename: Option<String>,
+}
+
 /// One line of the transcript.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Line {
@@ -114,6 +134,9 @@ pub enum Line {
     },
     /// What the agent said, or is saying.
     Agent(String),
+    /// An image the agent returned: one thumbnail in the conversation's order, sized to the
+    /// panel, clickable to save the original bytes.
+    Image(ImageRef),
     /// What the agent was working out on the way: folded away in the panel.
     Thinking(String),
     /// A tool the agent ran, as it described it.
@@ -370,6 +393,11 @@ pub struct AgentState {
     pub chosen: Option<String>,
     /// What has been said so far.
     pub transcript: Vec<Line>,
+    /// The images of those lines: one cache per transcript, decoded once by content and dropped
+    /// with the conversation (ARCH D4). The panel constructs it with
+    /// [`crate::images::TranscriptImages::new`]; a host that pumps its own worker installs
+    /// [`crate::images::TranscriptImages::manual`].
+    pub images: TranscriptImages,
     /// What is being typed.
     pub input: String,
     /// What was typed while the agent was still answering, to send when the turn ends.
@@ -616,6 +644,7 @@ impl Default for AgentState {
             mcp: None,
             chosen: None,
             transcript: Vec::new(),
+            images: TranscriptImages::new(),
             input: String::new(),
             queued: None,
             compaction: None,
@@ -1985,6 +2014,13 @@ impl AgentState {
                         self.transcript.push(Line::Agent(text));
                         self.agent_line_open = true;
                     }
+                }
+                // Spec skeleton (task `t_c79217ee`, card C2): an image the agent returned
+                // becomes one image line of the transcript, between its neighbours, its
+                // metadata carried verbatim. The routing is C2's to write; until then the
+                // event is left unshown, and the frozen tests stay red.
+                AgentEvent::Image(image) => {
+                    let _ = image;
                 }
                 AgentEvent::You(text) => {
                     // The person's own words, replayed with a restored session: a block like

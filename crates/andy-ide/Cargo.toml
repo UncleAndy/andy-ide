@@ -40,5 +40,9 @@ notify-rust = "4.18"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
+# The frozen image tests build wire-real payloads: base64 text for the bytes the agent
+# "sent" (PLAN P5). 0.23.1 is already resolved in `Cargo.lock`; the product's own use of it
+# arrives with card C4.
+base64 = "0.23"
 egui_kittest = "0.36"
 tempfile = "3"

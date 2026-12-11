@@ -8,6 +8,7 @@
 //! knows it by, and the words that surface is spoken in.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::protocol::{
@@ -54,11 +55,36 @@ pub enum PermissionPolicy {
     Ask,
 }
 
+/// An image the agent returned, carried exactly as it arrived (ARCH interfaces).
+///
+/// Nothing is decoded on the way in: the notification handler must not hold the wire for
+/// image-sized work (ARCH D5), so the bytes stay the base64 text the agent sent and the panel
+/// that wants pixels owns that work. Every field is the agent's own wording, kept verbatim — a
+/// MIME, a URI or a name that looks wrong is still what arrived, and the panel, not this
+/// crate, decides what to make of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImagePayload {
+    /// The received base64 text, exactly.
+    pub encoded_data: Arc<str>,
+    /// The supplied MIME type, exactly.
+    pub mime_type: String,
+    /// The supplied URI, exactly, when there was one: metadata to show, never permission to
+    /// fetch — the inline data is authoritative.
+    pub source_uri: Option<String>,
+    /// An explicit filename, when a documented adapter supplied one. ACP's image block has no
+    /// standard filename field, and `_meta` is not ours to guess from: `None` unless an adapter
+    /// really said so.
+    pub agent_filename: Option<String>,
+}
+
 /// Something the agent said or did, for the panel to show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// A piece of the answer, to append.
     Text(String),
+    /// An image the agent returned, in the order it arrived: the panel decodes it off its own
+    /// thread, shows it as a thumbnail, and offers the original bytes to save.
+    Image(ImagePayload),
     /// A replayed `role="user"` row: the person's own words from a restored history, or a row
     /// the runtime wrote itself. Which of the two it is, the panel tells by the shape of the
     /// opening words.
