@@ -1,8 +1,9 @@
 # RELEASE-CHECKLIST — Chat images: thumbnail in history, click to save full file (card `t_be1d4baa`)
 
-Release-manager's checklist for the chat-images cycle. State of this file: **prepared — gates red,
-rework routed**. The version, the changelog and the release notes are in place; the pull request
-opens when the gates on the head are green. Written 2026-12-11.
+Release-manager's checklist for the chat-images cycle. State of this file: **release ready — gates
+green on the merged head** (run 56 prepared the release and routed the red gates; run 59 merged both
+rework heads and re-ran the gates). The version, the changelog and the release notes are in place;
+the pull request is opened on the gates-green head. Written 2026-12-11, updated the same day.
 
 ## 1. The release vehicle
 
@@ -55,6 +56,24 @@ shell, shared `CARGO_TARGET_DIR=/home/hermes/.cache/andy-ide-target`. Run 1 was 
 
 Logs kept: `/tmp/rel-gates/fmt.log`, `/tmp/rel-gates/clippy.log`, `/tmp/rel-gates/fmt-base.log`.
 
+**Run 2 — merged head `3df6bec` (GREEN, 2026-12-11).** Both rework cards landed (`t_a2dbbb8c` →
+`f3e52a6`, `t_a01cab43` → `29b3c99d`) and were merged into this branch (merge commits `158835c`,
+`3df6bec`; each lane's files byte-identical to its head, verified by `git diff` per lane). The gates
+re-executed under the canonical nix dev shell, shared `CARGO_TARGET_DIR`; logs `/tmp/rel-gates-r59/`:
+
+| # | Command | Exit | Facts |
+|---|---|---|---|
+| G1 | `cargo fmt --check` | **0** | zero bytes of output — all 33 hunks gone (16 production + 17 frozen-test). |
+| G2 | `cargo clippy --workspace --all-targets -- -D warnings` | **0** | no warning or error lines; 6.6 s incremental on the shared cache. |
+| G3 | `cargo test --workspace --no-fail-fast -- --skip real_` | **0** | 41 suites, all `ok`; 1010 passed, 0 failed, 0 ignored in scope; the andy-ide bin filtered out exactly the 10 `real_` tests. |
+| G4 | `cargo test -p andy-ide --bin andy-ide real_ -- --test-threads=1` | **0** | 9 passed, 0 failed; 1 ignored = the pre-existing `notify::try_the_desk` `#[ignore]` (§5); the known flake `the_uses_of_a_type_are_found_in_the_file` green in the serial run, whole suite 2.52 s — §6 protocol not needed. |
+
+**Run 3 — the pushed head.** The recording commit that adds this table edits only
+`RELEASE-CHECKLIST.md`; after committing it, the four gates are re-executed on that exact head so
+the pull request's head is the SHA the gates ran on (§7.4). Run 3's outcomes are recorded in the PR
+body and in the card's completion record — a head cannot record the results of a run that has not
+happened yet.
+
 **Red gates stop the release.** Routed by file ownership, per the conveyor's rules:
 
 - coder card **`t_a2dbbb8c`** — the 16 production fmt hunks and all 13 clippy errors (production
@@ -62,8 +81,8 @@ Logs kept: `/tmp/rel-gates/fmt.log`, `/tmp/rel-gates/clippy.log`, `/tmp/rel-gate
 - spec-author card **`t_a01cab43`** — the 17 rustfmt hunks inside the frozen test files (only
   spec-author may edit them; mechanical reformat, no assertion change, freeze re-pins from their
   commit).
-- Both are linked as parents of this card; the release card resumes automatically when both are
-  done, merges their heads and re-runs G1–G4 on the merged head.
+- Both are linked as parents of this card; the release card resumed when both were done, merged
+  their heads and re-ran G1–G4 on the merged head — **both completed 2026-12-11; see Run 2 (green)**.
 
 ## 5. What "no test is skipped" means for this release (the accounting)
 
@@ -124,8 +143,14 @@ This card completes only when **all** hold:
 6. Complete the card with this file and the PR URL; the PR's checks-green status is the acceptance
    gate.
 
-## 9. Results (filled at close)
+## 9. Results
 
-- Merged head SHA: _pending_
-- G1 fmt: _pending_ · G2 clippy: _pending_ · G3 suite: _pending_ · G4 real_: _pending_
-- PR URL: _pending_ · head SHA: _pending_ · mergeable: _pending_
+- Merged head SHA: `3df6bec` (merge commits `158835c` + `3df6bec`; coder files identical to `f3e52a6`,
+  frozen test files identical to `29b3c99d`, both verified by `git diff` against the lane heads).
+- Gates at the merged head: G1 fmt **0** · G2 clippy **0** · G3 suite **0** (1010 passed / 0 failed /
+  0 ignored in scope / 41 suites) · G4 real_ **0** (9 passed / 1 pre-existing ignored / flake green
+  serial, 2.52 s). Logs: `/tmp/rel-gates-r59/{fmt,clippy,suite,real}.log`.
+- Gates at the pushed head (Run 3 = the PR head): outcomes recorded in the PR body and in the card's
+  completion record — a frozen head cannot carry the results of a run that postdates it.
+- PR URL / head SHA / mergeable: recorded in the run-59 card record (completion summary and metadata),
+  for the same reason.
