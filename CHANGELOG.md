@@ -4,7 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] — 2026-12-11
+
+The agent's pictures, in the conversation: an image an agent returns is drawn in the chat history
+as a thumbnail, and one click starts a save of the original file. Two agent-panel fixes from the
+same stretch ride along.
+
+### Chat images
+
+- A message that carries an image draws the image in the history: a thumbnail fitted to the panel's
+  width, its proportions kept, its height capped at 240 pt so one picture cannot fill the panel.
+  The split the panel lives in moves aside to make the room, and the panel wakes itself when the
+  conversation grows, so an answer that arrives while another tab is in front is still drawn.
+- The image is decoded once, off the UI thread, and kept in a cache keyed by the picture's content
+  (SHA-256). Scrolling and repaint read the cache and never re-decode; the cache dies with the
+  conversation that needed it. What exceeds the decode's limits — a side over 4096 pixels, more
+  than 16 million pixels, 32 MiB delivered — is refused with the reason on the line, not attempted.
+- A click on the thumbnail opens the save flow in the panel: it names the directory the file will
+  be written to, prefills a name taken from the agent or derived from the picture's source, and
+  writes the original bytes the agent delivered — never a re-encode, never the thumbnail. A save
+  into a name that already exists is refused on screen rather than replacing the file.
+- Cancelling the save writes nothing. A write that fails is an error on screen, never a panic.
+- A picture that cannot be shown still says what it is: an unsupported format is named with its
+  format — a JPEG, a WebP or a GIF this build cannot decode is named, not dropped; a corrupt
+  payload keeps its source on the line; a picture that never arrived is a missing file with its
+  source. No empty card, no silence.
+- On the wire, an image an agent sends in a message arrives at the panel as one image event the
+  history can show, instead of ending as text.
 
 ### Agent
 
@@ -184,6 +210,7 @@ what is not in it is listed at the end.
 - The macOS bundle is ad-hoc signed unless a Developer ID is in the repository's secrets, and not
   notarised unless a notary profile is too — the README says what that costs on first launch.
 
+[0.3.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.3.0
 [0.2.1]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.2.1
 [0.2.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.2.0
 [0.1.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.1.0
