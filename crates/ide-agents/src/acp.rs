@@ -1754,10 +1754,19 @@ fn text_of(content: &ContentBlock) -> Option<String> {
 /// `None` for anything that is not an image block: this is the image half of what [`text_of`]
 /// is the text half of, and a chunk answers with one or the other.
 fn image_of(content: &ContentBlock) -> Option<ImagePayload> {
-    // Spec skeleton (task `t_c79217ee`, card C1): the shape is pinned, the extraction is not
-    // written yet.
-    let _ = content;
-    None
+    match content {
+        ContentBlock::Image(image) => Some(ImagePayload {
+            encoded_data: Arc::from(image.data.as_str()),
+            mime_type: image.mime_type.clone(),
+            source_uri: image.uri.clone(),
+            // ACP's image block carries no filename field, and `_meta` is not ours to
+            // guess from: the explicit-name slot stays empty, and the panel derives its
+            // suggestion from the source instead (ARCH: a name is not invented out of
+            // arbitrary `_meta`).
+            agent_filename: None,
+        }),
+        _ => None,
+    }
 }
 
 /// A tool call's standing, in the words the panel already uses.

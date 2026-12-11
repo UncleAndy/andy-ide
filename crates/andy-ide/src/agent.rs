@@ -117,6 +117,17 @@ pub struct ImageRef {
     pub agent_filename: Option<String>,
 }
 
+/// The in-panel save form, while one is open: what the form is prefilled with and what it
+/// commits (ARCH D7). The bytes a save writes come from the line's own entry — exactly what
+/// the agent delivered, never the thumbnail — so the form carries no bytes of its own.
+#[derive(Clone, Debug)]
+pub struct SaveForm {
+    /// The line whose image is being saved.
+    pub image: ImageRef,
+    /// The state machine of the save.
+    pub flow: crate::images::SaveFlow,
+}
+
 /// One line of the transcript.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Line {
@@ -398,6 +409,10 @@ pub struct AgentState {
     /// [`crate::images::TranscriptImages::new`]; a host that pumps its own worker installs
     /// [`crate::images::TranscriptImages::manual`].
     pub images: TranscriptImages,
+    /// The in-panel save form, while one is open.
+    pub save_form: Option<SaveForm>,
+    /// Where the save form was drawn, for the conversation to leave room for.
+    pub save_form_rect: Option<egui::Rect>,
     /// What is being typed.
     pub input: String,
     /// What was typed while the agent was still answering, to send when the turn ends.
@@ -645,6 +660,8 @@ impl Default for AgentState {
             chosen: None,
             transcript: Vec::new(),
             images: TranscriptImages::new(),
+            save_form: None,
+            save_form_rect: None,
             input: String::new(),
             queued: None,
             compaction: None,
@@ -757,6 +774,9 @@ impl AgentState {
         self.stop();
         self.chosen = None;
         self.transcript.clear();
+        self.images.clear();
+        self.save_form = None;
+        self.save_form_rect = None;
         self.asking = None;
         self.choice = None;
         self.picked.clear();
@@ -1636,6 +1656,9 @@ impl AgentState {
     /// conversation rather than a new one.
     pub fn clear_panel(&mut self) {
         self.transcript.clear();
+        self.images.clear();
+        self.save_form = None;
+        self.save_form_rect = None;
         self.agent_line_open = false;
         self.models.clear();
         self.current_model = None;
@@ -2015,12 +2038,20 @@ impl AgentState {
                         self.agent_line_open = true;
                     }
                 }
-                // Spec skeleton (task `t_c79217ee`, card C2): an image the agent returned
-                // becomes one image line of the transcript, between its neighbours, its
-                // metadata carried verbatim. The routing is C2's to write; until then the
-                // event is left unshown, and the frozen tests stay red.
+                // An image the agent returned becomes one image line of the transcript, in the
+                // order it arrived, its metadata carried verbatim: nothing is decoded here,
+                // the bytes stay the base64 text and the panel does the work of showing them.
                 AgentEvent::Image(image) => {
-                    let _ = image;
+                    self.heard_the_agent();
+                    let line = Line::Image(ImageRef {
+                        encoded_data: image.encoded_data,
+                        mime_type: image.mime_type,
+                        source_uri: image.source_uri,
+                        agent_filename: image.agent_filename,
+                    });
+                    self.transcript.push(line);
+                    // An image is not the continuation of an answer being written.
+                    self.agent_line_open = false;
                 }
                 AgentEvent::You(text) => {
                     // The person's own words, replayed with a restored session: a block like

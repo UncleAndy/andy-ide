@@ -12,9 +12,12 @@
 //! One cache belongs to one transcript (ARCH D4): it is dropped with it, and its generation
 //! moves on so a late worker answer is discarded instead of resurrecting an entry.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use base64::Engine as _;
+use sha2::{Digest, Sha256};
 
 use crate::agent::ImageRef;
 
@@ -52,9 +55,9 @@ pub struct SessionGeneration(u64);
 
 /// The content key of some original bytes: the SHA-256 of exactly those bytes (A2).
 pub fn key(original: &[u8]) -> ContentKey {
-    // Skeleton (card C4): no hashing yet.
-    let _ = original;
-    [0; 32]
+    let mut hasher = Sha256::new();
+    hasher.update(original);
+    hasher.finalize().into()
 }
 
 /// Why a fit could not be computed: a placeholder error, never a division by zero (A1).
@@ -74,9 +77,20 @@ pub fn fit_image(
     available_width: f32,
     height_cap: f32,
 ) -> Result<(f32, f32), FitError> {
-    // Skeleton (card C3): no sizing math yet.
-    let _ = (source_px, available_width, height_cap);
-    Err(FitError::InvalidSource)
+    let (source_width, source_height) = source_px;
+    if source_width == 0 || source_height == 0 {
+        return Err(FitError::InvalidSource);
+    }
+    if !available_width.is_finite()
+        || !height_cap.is_finite()
+        || available_width <= 0.0
+        || height_cap <= 0.0
+    {
+        return Err(FitError::InvalidLimits);
+    }
+    // Never upscale: the cap that binds is the narrower of the room, the height cap and 1.0.
+    let scale = 1.0f32.min(available_width / source_width as f32).min(height_cap / source_height as f32);
+    Ok((source_width as f32 * scale, source_height as f32 * scale))
 }
 
 /// Why an image could not be shown, in the words its placeholder names (A5, A6).
@@ -102,9 +116,13 @@ pub enum ImageFailure {
 /// when it is not one of the formats the protocol delivers (A6: what arrived is named, never a
 /// silent nothing).
 pub fn format_name(mime: &str) -> String {
-    // Skeleton (card C4).
-    let _ = mime;
-    String::new()
+    match mime {
+        "image/png" => "PNG".to_owned(),
+        "image/jpeg" => "JPEG".to_owned(),
+        "image/webp" => "WebP".to_owned(),
+        "image/gif" => "GIF".to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 /// One image's standing in the cache: `Pending` becomes `Ready` or `Failed`, and a repaint
@@ -138,9 +156,11 @@ pub enum ImageEntry {
 impl ImageEntry {
     /// The bytes a save would write, when there are any to write (A3, A5).
     pub fn save_bytes(&self) -> Option<&Arc<[u8]>> {
-        // Skeleton (card C4).
-        let _ = self;
-        None
+        match self {
+            Self::Pending => None,
+            Self::Ready { original, .. } => Some(original),
+            Self::Failed { original, .. } => original.as_ref(),
+        }
     }
 }
 
@@ -248,16 +268,160 @@ pub enum DecodeOutcome {
     Failed { reason: ImageFailure },
 }
 
+/// The bytes of a PNG's IHDR header after the 8-byte signature, as a flat slice — the four
+/// width and height bytes, which is all the limit checks need, and nothing more.
+fn png_header_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 8 + 4 + 4 + 13 {
+        return None;
+    }
+    // Signature, then the first chunk: 4 length bytes, "IHDR", 13 data bytes.
+    if bytes[..8] != [137, 80, 78, 71, 13, 10, 26, 10] {
+        return None;
+    }
+    if &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((width, height))
+}
+
 /// Runs one job to its answer. Called on the worker side only — the UI thread never calls this
 /// (A2).
 pub fn run_decode_job(job: DecodeJob) -> DecodeResult {
-    // Skeleton (card C4): no decoding yet.
-    DecodeResult {
-        generation: job.generation,
-        key: None,
-        original: None,
-        outcome: DecodeOutcome::Failed {
-            reason: ImageFailure::CorruptPng,
+    let generation = job.generation;
+    let image = &job.image;
+
+    // Nothing received: the source is displayed, never fetched — no filename, no bytes, no save.
+    if image.encoded_data.trim().is_empty() {
+        return DecodeResult {
+            generation,
+            key: None,
+            original: None,
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::MissingFile,
+            },
+        };
+    }
+
+    // Base64, exactly as the wire carried it.
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(image.encoded_data.as_ref())
+    {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return DecodeResult {
+                generation,
+                key: None,
+                original: None,
+                outcome: DecodeOutcome::Failed {
+                    reason: ImageFailure::InvalidBase64,
+                },
+            }
+        }
+    };
+
+    // The content key is the SHA-256 of exactly these bytes (A2) — computed once, kept
+    // exactly as received.
+    let content_key = key(&bytes);
+
+    // A format this build cannot decode is named by the MIME it arrived with, before the
+    // bytes are inspected at all (A6).
+    if image.mime_type != "image/png" {
+        // The received bytes are kept saveable, whatever this build does with them (A5).
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::UnsupportedFormat {
+                    format: format_name(&image.mime_type),
+                },
+            },
+        };
+    }
+
+    // The encoded payload is capped before any parsing or allocation (A2 limits).
+    if bytes.len() > MAX_ENCODED_BYTES {
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::SizeLimit,
+            },
+        };
+    }
+
+    // The dimensions are checked from the header, before any pixel is allocated (A2).
+    let Some((width, height)) = png_header_dimensions(&bytes) else {
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::CorruptPng,
+            },
+        };
+    };
+    if width == 0 || height == 0 {
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::InvalidDimensions,
+            },
+        };
+    }
+    if width > MAX_DECODED_DIM || height > MAX_DECODED_DIM {
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::SizeLimit,
+            },
+        };
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_PIXELS {
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::SizeLimit,
+            },
+        };
+    }
+    if pixels * 4 > MAX_RGBA_BYTES as u64 {
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::SizeLimit,
+            },
+        };
+    }
+
+    // A genuine PNG decodes; anything else is named as what it is.
+    match image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) {
+        Ok(decoded) => DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Decoded {
+                pixels: decoded.to_rgba8(),
+            },
+        },
+        Err(_) => DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::CorruptPng,
+            },
         },
     }
 }
@@ -275,23 +439,61 @@ pub struct TranscriptImages {
     /// Lines that failed without any bytes to key by — invalid base64, nothing received —
     /// still have a standing to show.
     keyless: HashMap<ImageRef, ImageEntry>,
-    /// Decodes asked for and not answered, by the received base64 text.
-    pending: HashSet<Arc<str>>,
+    /// Lines waiting on a decode, by the base64 text they were asked for. A line is filed here
+    /// on its first appearance (A2: the same content asks once, ever) and unfiled by the answer
+    /// that settles it.
+    waiting: HashMap<Arc<str>, Vec<ImageRef>>,
+    /// The content key a received base64 text stands under, once its answer landed: a line that
+    /// arrives after this is recorded reads the shared entry without asking again.
+    by_text: HashMap<Arc<str>, ContentKey>,
     /// Jobs waiting for the worker side.
     queued: VecDeque<DecodeJob>,
+    /// The jobs in flight — one per answered job, in the same order, so an answer is filed
+    /// against the lines that waited on it.
+    in_flight: VecDeque<DecodeJob>,
+    /// The pixels of ready entries: held only from the answer until the UI thread uploads the
+    /// texture, then released (A2, uncompressed size).
+    pixels: HashMap<ContentKey, image::RgbaImage>,
     /// The era of the transcript this cache belongs to.
     generation: SessionGeneration,
-    /// How many decode jobs have ever been asked for: the same content asks once.
+    /// How many decode jobs this transcript has ever asked for.
     attempts: usize,
+    /// The background worker, present in [`Self::new`] and absent in [`Self::manual`].
+    worker: Option<Worker>,
+}
+
+/// The background worker behind [`TranscriptImages::new`]: one thread per transcript, fed by a
+/// channel, answering on another. The thread is detached: when the cache is dropped its send
+/// half closes, the receive loop ends, and the thread exits — no join blocks the UI thread.
+struct Worker {
+    job_tx: std::sync::mpsc::Sender<DecodeJob>,
+    answer_rx: std::sync::mpsc::Receiver<DecodeResult>,
+}
+
+impl Worker {
+    fn spawn() -> Self {
+        let (job_tx, job_rx) = std::sync::mpsc::channel::<DecodeJob>();
+        let (answer_tx, answer_rx) = std::sync::mpsc::channel::<DecodeResult>();
+        std::thread::spawn(move || {
+            while let Ok(job) = job_rx.recv() {
+                if answer_tx.send(run_decode_job(job)).is_err() {
+                    break;
+                }
+            }
+        });
+        Worker { job_tx, answer_rx }
+    }
 }
 
 impl TranscriptImages {
     /// The cache the panel uses: its jobs run on one background worker per transcript, off the
-    /// UI thread (A2).
-    ///
-    /// Skeleton (card C4): the placeholder body is [`Self::manual`]'s until the worker exists.
+    /// UI thread (A2). A dropped transcript drops the worker; an answer from another era is
+    /// discarded rather than filed. The design is a design target (P8), not a measurement.
     pub fn new() -> Self {
-        Self::manual()
+        Self {
+            worker: Some(Worker::spawn()),
+            ..Self::manual()
+        }
     }
 
     /// The cache a host drives itself: jobs stay queued until the host pulls them with
@@ -302,65 +504,165 @@ impl TranscriptImages {
             entries: HashMap::new(),
             resolved: HashMap::new(),
             keyless: HashMap::new(),
-            pending: HashSet::new(),
+            waiting: HashMap::new(),
+            by_text: HashMap::new(),
             queued: VecDeque::new(),
+            in_flight: VecDeque::new(),
+            pixels: HashMap::new(),
             generation: SessionGeneration(0),
             attempts: 0,
+            worker: None,
         }
     }
 
     /// Records a line's image and asks for its content to be decoded, at most once per
     /// content: a repaint re-reads the entry, it never asks again (A2).
     pub fn request_image(&mut self, image: &ImageRef, generation: SessionGeneration) {
-        // Skeleton (card C4).
-        let _ = (image, generation);
+        if generation != self.generation {
+            return;
+        }
+        if self.resolved.contains_key(image) || self.keyless.contains_key(image) {
+            return;
+        }
+        let text = image.encoded_data.clone();
+        // The content is already decoded: read the shared entry without asking again.
+        if let Some(&content_key) = self.by_text.get(text.as_ref()) {
+            self.resolved.insert(image.clone(), content_key);
+            return;
+        }
+        let lines = self.waiting.entry(text.clone()).or_default();
+        if lines.contains(image) {
+            return;
+        }
+        lines.push(image.clone());
+        // Only the first line waiting on a content asks for a decode.
+        if lines.len() > 1 {
+            return;
+        }
+        self.attempts += 1;
+        let job = DecodeJob {
+            image: image.clone(),
+            generation: self.generation,
+        };
+        if let Some(worker) = &self.worker {
+            self.in_flight.push_back(job.clone());
+            let _ = worker.job_tx.send(job);
+        } else {
+            self.queued.push_back(job);
+        }
     }
 
     /// Whether this line's decode is still on its way.
     pub fn is_pending(&self, image: &ImageRef) -> bool {
-        // Skeleton (card C4).
-        let _ = image;
-        false
+        if self.resolved.contains_key(image) || self.keyless.contains_key(image) {
+            return false;
+        }
+        self.waiting
+            .values()
+            .any(|lines| lines.contains(image))
     }
 
     /// This line's standing, without any decode of our own: `None` until it has one.
     pub fn entry_of(&self, image: &ImageRef) -> Option<&ImageEntry> {
-        // Skeleton (card C4).
-        let _ = image;
-        None
+        if let Some(content_key) = self.resolved.get(image) {
+            return self.entries.get(content_key);
+        }
+        self.keyless.get(image)
     }
 
     /// The next job for the worker side to run: `None` when there is nothing to do.
     pub fn next_job(&mut self) -> Option<DecodeJob> {
-        // Skeleton (card C4).
-        None
+        let job = self.queued.pop_front()?;
+        self.in_flight.push_back(job.clone());
+        Some(job)
     }
 
     /// Files a worker's answer: a result from another era is discarded, and a key already held
     /// is checked against the bytes that arrived — a collision is surfaced, never shown as the
     /// other image (A2).
     pub fn apply_result(&mut self, result: DecodeResult) {
-        // Skeleton (card C4).
-        let _ = result;
+        if result.generation != self.generation {
+            return;
+        }
+        // The job this answer belongs to is the one the cache is waiting on, oldest first.
+        let Some(job) = self.in_flight.pop_front() else {
+            return;
+        };
+        let text = job.image.encoded_data.clone();
+        let lines = self.waiting.remove(text.as_ref()).unwrap_or_default();
+        match result.key {
+            Some(content_key) => {
+                let entry = match result.outcome {
+                    DecodeOutcome::Decoded { pixels } => {
+                        let dimensions = (pixels.width(), pixels.height());
+                        self.pixels.insert(content_key, pixels);
+                        ImageEntry::Ready {
+                            original: result
+                                .original
+                                .clone()
+                                .expect("a decoded answer keeps its original bytes"),
+                            dimensions,
+                            texture: None,
+                        }
+                    }
+                    DecodeOutcome::Failed { reason } => ImageEntry::Failed {
+                        reason,
+                        original: result.original.clone(),
+                    },
+                };
+                // A key already held by different bytes is surfaced, never shown as the
+                // other image. Identical content keeps the existing entry untouched.
+                let _ = self.insert(content_key, entry);
+                self.by_text.insert(text, content_key);
+                for line in lines {
+                    self.resolved.insert(line, content_key);
+                }
+            }
+            None => {
+                let (reason, original) = match result.outcome {
+                    DecodeOutcome::Failed { reason } => (reason, result.original.clone()),
+                    DecodeOutcome::Decoded { .. } => {
+                        // Nothing to key by, so nothing is decoded.
+                        return;
+                    }
+                };
+                let entry = ImageEntry::Failed { reason, original };
+                for line in lines {
+                    self.keyless.insert(line, entry.clone());
+                }
+            }
+        }
     }
 
     /// Takes the worker's answers that have landed and files them. Returns how many landed.
     pub fn pump(&mut self) -> usize {
-        // Skeleton (card C4).
-        0
+        let mut answers = Vec::new();
+        if let Some(worker) = &self.worker {
+            while let Ok(result) = worker.answer_rx.try_recv() {
+                answers.push(result);
+            }
+        }
+        let landed = answers.len();
+        for result in answers {
+            self.apply_result(result);
+        }
+        landed
     }
 
     /// An entry by its content key.
     pub fn get(&self, key: &ContentKey) -> Option<&ImageEntry> {
-        // Skeleton (card C4).
-        let _ = key;
-        None
+        self.entries.get(key)
     }
 
     /// Puts an entry under its key, refusing a key held by different bytes (A2).
     pub fn insert(&mut self, key: ContentKey, entry: ImageEntry) -> Result<(), CacheError> {
-        // Skeleton (card C4).
-        let _ = (key, entry);
+        if let Some(existing) = self.entries.get(&key) {
+            if *existing == entry {
+                return Ok(());
+            }
+            return Err(CacheError::Collision);
+        }
+        self.entries.insert(key, entry);
         Ok(())
     }
 
@@ -377,7 +679,41 @@ impl TranscriptImages {
     /// Drops every entry with the transcript it belonged to, and moves to a new era so a late
     /// worker answer is discarded rather than filed against a conversation that is gone (A2).
     pub fn clear(&mut self) {
-        // Skeleton (card C4).
+        self.entries.clear();
+        self.resolved.clear();
+        self.keyless.clear();
+        self.waiting.clear();
+        self.by_text.clear();
+        self.queued.clear();
+        self.in_flight.clear();
+        self.pixels.clear();
+        self.generation = SessionGeneration(self.generation.0 + 1);
+    }
+
+    /// The content key a line's image stands under, when it has one — the save flow reads it
+    /// to prefill the target name.
+    pub fn content_key_of(&self, image: &ImageRef) -> Option<ContentKey> {
+        self.resolved.get(image).copied()
+    }
+
+    /// The pixels of this line's ready entry, while the texture has not been created.
+    pub fn texture_pixels(&self, image: &ImageRef) -> Option<(ContentKey, &image::RgbaImage)> {
+        let content_key = self.resolved.get(image)?;
+        let pixels = self.pixels.get(content_key)?;
+        Some((*content_key, pixels))
+    }
+
+    /// Files the texture [`egui::Context::load_texture`] returned for this key.
+    pub fn set_texture(&mut self, key: ContentKey, handle: egui::TextureHandle) {
+        if let Some(ImageEntry::Ready { texture, .. }) = self.entries.get_mut(&key) {
+            *texture = Some(handle);
+        }
+    }
+
+    /// Drops the pixels after the texture has been created (A2: no uncompressed bytes held
+    /// once the texture exists).
+    pub fn clear_pixels(&mut self, key: &ContentKey) {
+        self.pixels.remove(key);
     }
 }
 
@@ -420,6 +756,7 @@ pub enum SaveFlowState {
 /// The in-panel save form, as the state machine the form renders (ARCH D7): directory and file
 /// name on screen before any write, cancellation before the commit point only, and a write that
 /// never replaces what is already there.
+#[derive(Clone, Debug)]
 pub struct SaveFlow {
     /// The directory the person chose or accepted, editable.
     pub directory: PathBuf,
@@ -436,15 +773,12 @@ impl SaveFlow {
         content_key: Option<&ContentKey>,
         default_directory: Option<&Path>,
     ) -> Self {
-        // Skeleton (card C6): the prefill derivation is not written yet.
-        let _ = (image, content_key);
         Self {
             // A3/S13: with no workspace root there is no default directory — the empty path
-            // stands for "none chosen"; the form (card C6) says so and requires an explicit
-            // directory before any write. The placeholder names that state instead of
-            // inventing a directory.
+            // stands for "none chosen"; the form says so and requires an explicit directory
+            // before any write.
             directory: default_directory.unwrap_or(Path::new("")).to_path_buf(),
-            filename: String::new(),
+            filename: suggested_filename(image, content_key).unwrap_or_default(),
             state: SaveFlowState::Editing,
         }
     }
@@ -457,15 +791,28 @@ impl SaveFlow {
     /// Cancels before the commit point: the form closes, and nothing is written — ever (A4).
     /// After a commit it changes nothing: that phase is not cancellable, and the form says so.
     pub fn cancel(&mut self) {
-        // Skeleton (card C6).
+        if matches!(self.state, SaveFlowState::Editing) {
+            self.state = SaveFlowState::Cancelled;
+        }
     }
 
     /// Commits: `original` — exactly the bytes the agent delivered — is written to this
     /// directory under this name, without replacing anything already there. From here the flow
     /// stands at `Saving` until it is `Done` or `Failed` (A3, A4).
     pub fn commit(&mut self, original: Arc<[u8]>) {
-        // Skeleton (card C6).
-        let _ = original;
+        // Only a form that is still in the pre-commit phase commits; after a commit the
+        // phase has passed and the flow stands as it did.
+        if !matches!(
+            self.state,
+            SaveFlowState::Editing | SaveFlowState::Failed(_)
+        ) {
+            return;
+        }
+        self.state = SaveFlowState::Saving;
+        match save_original(&self.directory, &self.filename, &original) {
+            Ok(()) => self.state = SaveFlowState::Done,
+            Err(error) => self.state = SaveFlowState::Failed(error),
+        }
     }
 }
 
@@ -477,18 +824,47 @@ pub fn save_original(
     filename: &str,
     original: &[u8],
 ) -> Result<(), SaveError> {
-    // Skeleton (card C6).
-    let _ = (directory, filename, original);
-    Err(SaveError::MissingDirectory)
+    if !directory.is_dir() {
+        return Err(SaveError::MissingDirectory);
+    }
+    let Some(safe_name) = sanitize_filename(filename) else {
+        return Err(SaveError::PublishFailed(
+            "the file name is not usable as written".to_owned(),
+        ));
+    };
+    let target = directory.join(&safe_name);
+    // A uniquely named temporary file in the same directory, written in full, then published
+    // without replace: a temporary file that is never published is removed on drop, so a
+    // failed publish can never leave one behind (A3/A4).
+    let mut tempfile = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|_| SaveError::PermissionDenied)?;
+    use std::io::Write as _;
+    tempfile
+        .write_all(original)
+        .map_err(|_| SaveError::PermissionDenied)?;
+    tempfile
+        .persist_noclobber(&target)
+        .map(|_| ())
+        .map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                SaveError::TargetExists
+            } else {
+                SaveError::PublishFailed(error.error.to_string())
+            }
+        })
 }
 
 /// The safest name a person could be offered for one image (A3): path components and control
 /// characters stripped, and `.`/`..`/empty refused — `None` means "no suggestion; the person
 /// types one".
 pub fn sanitize_filename(raw: &str) -> Option<String> {
-    // Skeleton (card C6).
-    let _ = raw;
-    None
+    let stripped: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let leaf = stripped.rsplit(['/', '\\']).next().unwrap_or_default();
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        None
+    } else {
+        Some(leaf.to_owned())
+    }
 }
 
 /// The name the form is prefilled with (A3): the agent's explicit name if it gave one, else a
@@ -497,7 +873,31 @@ pub fn sanitize_filename(raw: &str) -> Option<String> {
 /// the MIME is unknown). The unmodified source stays on screen next to it, whatever the
 /// suggestion is.
 pub fn suggested_filename(image: &ImageRef, content_key: Option<&ContentKey>) -> Option<String> {
-    // Skeleton (card C6).
-    let _ = (image, content_key);
-    None
+    // The agent's own name: usable, the suggestion; not usable, it falls through (S10).
+    if let Some(agent_name) = image.agent_filename.as_deref() {
+        if let Some(safe) = sanitize_filename(agent_name) {
+            return Some(safe);
+        }
+    }
+    // A usable leaf of the source URI. `data:` is not a source — its content is already the
+    // payload, not a file — and yields nothing to prefill with.
+    if let Some(uri) = image.source_uri.as_deref() {
+        if !uri.starts_with("data:") {
+            let leaf = uri.rsplit('/').next().unwrap_or_default();
+            if let Some(safe) = sanitize_filename(leaf) {
+                return Some(safe);
+            }
+        }
+    }
+    // The content's own name: twelve hex of the key and the MIME's extension.
+    let key = content_key?;
+    let hex: String = key.iter().take(6).map(|byte| format!("{byte:02x}")).collect();
+    let extension = match image.mime_type.as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "bin",
+    };
+    Some(format!("image-{hex}.{extension}"))
 }

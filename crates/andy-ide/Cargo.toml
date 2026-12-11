@@ -38,11 +38,12 @@ notify-rust = "4.18"
 # The window's icon is a PNG in `assets/`, read at compile time; only the PNG reader is wanted,
 # because the icons of the release (`.ico`, `.icns`) are made for the packaging, not for us.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# The cache's own work: base64 decode + the content key are the worker side's, not the tests'.
+base64 = "0.23"
+sha2 = "0.10"
+# Atomic no-clobber publish of the saved file: a unique temp file in the directory, renamed
+# without replace (A3/A4).
+tempfile = "3"
 
 [dev-dependencies]
-# The frozen image tests build wire-real payloads: base64 text for the bytes the agent
-# "sent" (PLAN P5). 0.23.1 is already resolved in `Cargo.lock`; the product's own use of it
-# arrives with card C4.
-base64 = "0.23"
 egui_kittest = "0.36"
-tempfile = "3"
