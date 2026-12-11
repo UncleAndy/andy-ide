@@ -23,6 +23,9 @@ static PROBE_GAPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 pub struct App {
     pub(crate) state: AppState,
     pub(crate) dock: DockState<Tab>,
+    /// How many lines of the conversation the window last saw. A line that arrived after
+    /// that is what brings the agent panel to the front of its own leaf.
+    last_transcript_len: usize,
     zoom_applied: bool,
     /// Frames drawn so far; the dock has no real rectangles before the first one.
     frames: u32,
@@ -83,6 +86,7 @@ impl App {
         let mut app = Self {
             state,
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -338,6 +342,25 @@ impl App {
         if let Some(mcp) = &self.state.mcp {
             mcp.publish(&self.state.terminal);
         }
+
+        // A line that arrived in the conversation brings the panel to the front of its
+        // own leaf — the agent spoke and the person is meant to see what it said. The
+        // keyboard, the focus and the layout are not moved: the panel comes forward in
+        // the leaf it already stands in, nothing else. A leaf the person put another
+        // tab in front of keeps that choice until the conversation grows again.
+        let lines = self.state.agent.transcript.len();
+        if lines > self.last_transcript_len && lines > 0 {
+            if let Some(path) = self.dock.find_tab(&Tab::Agent) {
+                let leaf_active = self
+                    .dock
+                    .leaf(path.node_path())
+                    .is_ok_and(|leaf| leaf.active == path.tab);
+                if !leaf_active {
+                    let _ = self.dock.set_active_tab(path);
+                }
+            }
+        }
+        self.last_transcript_len = lines;
 
         // The menu band is a step darker than the panels under it, the way a window's own menu
         // strip stands off its client area.
@@ -1363,6 +1386,7 @@ mod tests {
         App {
             state: AppState::with_config_dir(config.to_path_buf(), Some(dir.to_path_buf()), None),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1518,6 +1542,7 @@ mod tests {
         let mut app = App {
             state: AppState::with_config_dir(config.path().to_path_buf(), None, None),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1568,6 +1593,7 @@ mod typing_tests {
                 None,
             ),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1685,6 +1711,7 @@ mod layout_tests {
                 None,
             ),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1762,6 +1789,7 @@ mod click_tests {
                 None,
             ),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1807,6 +1835,7 @@ mod layout_persistence_tests {
                 None,
             ),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,

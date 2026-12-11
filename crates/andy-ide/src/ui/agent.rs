@@ -1854,7 +1854,6 @@ fn save_form(ui: &mut Ui, state: &mut AppState) {
             .cloned();
         let Some(original) = original else {
             // Nothing left to write — the form closes instead of inventing bytes (A4).
-            close = true;
             state.agent.save_form = None;
             state.agent.save_form_rect = None;
             return;
