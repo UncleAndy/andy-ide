@@ -1459,7 +1459,6 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
     if height > 0.0 {
         // Read only by the checks (`AgentState::transcript_extent`): a bar a few words wide is
         // easier to measure than to see.
-        #[cfg_attr(not(test), allow(unused_variables))]
         let shown = egui::ScrollArea::both()
             .id_salt("agent-transcript")
             .stick_to_bottom(true)
@@ -1571,12 +1570,10 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                     // words out again the same way. A `Response::rect` is always in window space,
                 }
             });
-        // What the conversation came out at, for the check about the wrap: nothing in the panel
-        // reads it, and a bar a few words wide is the one thing the eye is worse at than a figure.
-        #[cfg(test)]
-        {
-            state.agent.transcript_extent = (shown.content_size, shown.inner_rect.size());
-        }
+        // What the conversation came out at: the window reads it to give a picture the room it
+        // needs, and the check about the wrap reads it because a bar a few words wide is the one
+        // thing the eye is worse at than a figure.
+        state.agent.transcript_extent = (shown.content_size, shown.inner_rect.size());
     }
 }
 

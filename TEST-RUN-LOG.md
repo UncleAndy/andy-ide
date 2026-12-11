@@ -58,3 +58,41 @@ Resolution needed (spec-author/arbiter, not coder):
       shown as rows in the Projects tree — a layout/product decision recorded in the spec).
 
 Artifact: the diff on the work branch (`387c707` + `512965b`) and this log.
+
+## Attempt 7 — the four window halves are green
+
+Command (worktree root, HEAD `c07bc61` + the working diff below):
+
+    nix develop --command cargo test -p andy-ide --offline image_gui_tests -- --test-threads=1
+    test result: ok. 4 passed; 0 failed; 0 ignored; 703 filtered out; finished in 0.03s
+
+    t11_a_save_into_an_existing_target_is_an_error_on_screen ... ok
+    t14_nothing_received_is_a_missing_file_on_screen ... ok
+    t16_an_image_line_renders_a_thumbnail_of_the_fitted_size ... ok
+    t17_an_undecodable_format_is_named_on_screen ... ok
+
+    nix develop --command cargo test -p andy-ide --offline
+    test result: ok. 706 passed; 0 failed; 1 ignored (pre-existing notify::try_the_desk)
+
+    nix develop --command cargo test -p ide-agents --offline
+    36 + 19 + 17 + 1 passed; 0 failed
+
+    nix develop --command cargo check -p andy-ide -p ide-agents --all-targets --offline
+    exit 0 — 0 errors; the 4 warnings are skeleton-era dead code in `images.rs`
+    (`DECODE_BUDGET_MS`, `FRAME_BUDGET_MS`, `is_pending`, `Pending`), none of them in a file
+    this attempt touched.
+
+What cured T11/T16: the panel is given room for a capped thumbnail by moving the split the
+agent leaf is a child of (`make_room_for_a_picture`, app.rs). The first version decided which
+child the leaf was from where its middle fell in the split; a leaf that is nearly the whole
+split has its middle on both sides of that, so the fraction flipped 0.403 <-> 0.597 every
+frame and the harness died on `max_steps (16)`. It now asks which edge the leaf shares with
+the split, which does not move when the split moves, and the layout settles.
+
+Flake note: `app::real_highlight_tests::the_uses_of_a_type_are_found_in_the_file` (RA answer in
+300 s) failed twice right after a full-suite run, then passed in 0.27 s on both the stashed and
+the working tree — a cold-index flake, not this diff. Repeat it serially before counting it.
+
+Freeze zone: `git diff --stat c07bc61 -- '*test*'` is empty — no test file touched.
+
+Artifact: the working diff (`crates/andy-ide/src/{app.rs,agent.rs,ui/agent.rs}`, +73/-10).

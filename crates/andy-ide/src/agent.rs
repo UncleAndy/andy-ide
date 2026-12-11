@@ -549,8 +549,7 @@ pub struct AgentState {
     /// launch opens on the project's own list.
     pub all_sessions: bool,
     /// What the conversation's scroll area held last frame: its content, and the window it was
-    /// shown in. Kept for the checks only — a bar a few words wide is what it measures.
-    #[cfg(test)]
+    /// shown in. The window reads the second one to give a picture the room it needs.
     pub transcript_extent: (egui::Vec2, egui::Vec2),
     /// Where the status line was drawn when it did not fit the header's row: the check that asks
     /// whether a long one stays inside the panel reads it.
@@ -712,7 +711,6 @@ impl Default for AgentState {
             sessions_button: None,
             sessions_loading: false,
             all_sessions: false,
-            #[cfg(test)]
             transcript_extent: (egui::Vec2::ZERO, egui::Vec2::ZERO),
             #[cfg(test)]
             status_line_rect: None,
