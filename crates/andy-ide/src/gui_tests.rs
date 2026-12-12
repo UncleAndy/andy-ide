@@ -14639,7 +14639,11 @@ mod markdown_images_gui {
 
         let rect = gui
             .harness
-            .query_by_label_contains("tall.png")
+            .query_all_by(|node| {
+                node.role() == egui::accesskit::Role::Image
+                    && node.label().is_some_and(|label| label.contains("tall.png"))
+            })
+            .next()
             .expect("the Markdown link did not render a thumbnail")
             .rect();
         let (w, h) = (rect.width(), rect.height());
@@ -14723,7 +14727,11 @@ mod markdown_images_gui {
         gui.settle();
 
         gui.harness
-            .query_by_label_contains("deep.png")
+            .query_all_by(|node| {
+                node.role() == egui::accesskit::Role::Image
+                    && node.label().is_some_and(|label| label.contains("deep.png"))
+            })
+            .next()
             .expect("the Markdown thumbnail is on screen")
             .click();
         gui.settle();
