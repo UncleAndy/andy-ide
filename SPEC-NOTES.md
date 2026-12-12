@@ -1,244 +1,181 @@
-# SPEC-NOTES.md — Chat images: skeleton and RED tests (task `t_c79217ee`)
+# SPEC-NOTES.md — Markdown images: skeleton and RED tests (task `t_0aaee2f7`)
 
-Spec-author card of the chat-images cycle. Inputs: `ARCH.md` (worktree `t_d5d274e5`, commit
-`3939f30` — interfaces, budgets, failure table binding) and `PLAN.md` (worktree `t_58a2e086`,
-commit `137e1f9` — cards C1–C6, coverage map T1–T17, decisions P1–P8). Grounded on worktree
-commit `6a6b54b`.
+Spec-author card of the Markdown-images cycle. The cycle is the short one: it starts here,
+there is no research, ARCH or PLAN stage, and the card body is the whole input — the
+decisions the card leaves open are pinned in this file, in code, and by the frozen tests.
+Grounded on worktree commit `5b872dd` (branch `andy-ide/t_0aaee2f7-markdown--acp-image`).
+The previous cycle's S1–S13 live in this file's git history; the ones still binding are
+named below.
 
-**The freeze.** From this commit, no one edits `crates/andy-ide/src/image_tests.rs`,
-`crates/andy-ide/src/image_gui_tests.rs`, or `crates/ide-agents/src/acp.rs::image_spec_tests`
-— not the coder, not the tester, not the reviewer (AGENTS.md freeze zone: the tests
-spec-author added this cycle). A change to a frozen test is a card from the arbiter, with a
-reference to the criterion it serves. Inline `#[cfg(test)]` blocks that predate this cycle stay
-the coder's.
+**The freeze.** From this commit, no one edits `crates/andy-ide/src/markdown_image_tests.rs`
+or the `markdown_images_gui` mod at the end of `crates/andy-ide/src/gui_tests.rs` — not the
+coder, not the tester, not the reviewer. The tests of the previous cycle
+(`image_tests.rs`, `image_gui_tests.rs`, `acp.rs::image_spec_tests`) stay frozen as they
+were, byte for byte; everything above `markdown_images_gui` in `gui_tests.rs` predates the
+conveyor and stands as it was — this commit's diff there is pure addition. A change to any
+frozen test is a card from the arbiter, with a reference to the criterion it serves.
+Inline `#[cfg(test)]` blocks stay the coder's (AGENTS.md).
+
+## The corridor, in one paragraph
+
+An image block is one door into the panel; this cycle builds the second one. The agent that
+only writes text hands a picture over as `![alt](source)` inside its answer; the panel reads
+that link **before the renderer would degrade it to alt text** — `egui_commonmark` is built
+without `load-images` deliberately, and stays so: a renderer that fetches is exactly what a
+remote URL must never be allowed to do. The split happens in the `Line::Agent` arm of
+`ui/agent.rs::transcript`, at render time; the words go to the Markdown renderer exactly as
+they did, and each image walks the corridor the image-block door already owns: read and
+decode off the UI thread (`run_source_job`), file the answer in the transcript's one image
+cache keyed by `images.rs::key` (SHA-256 of the original bytes), fit with the one `fit_image`
+under the one `HEIGHT_CAP`, draw the thumbnail, and offer the original bytes through the one
+`SaveFlow`. Nothing is duplicated: the new code is a parser, a reader and a set of mirrors
+onto the existing machinery.
 
 ## The contract in code (the skeleton)
 
-| Where | What | Whose to fill |
+| Where | What | Fill order |
 | --- | --- | --- |
-| `crates/ide-agents/src/session.rs` | `ImagePayload { encoded_data: Arc<str>, mime_type: String, source_uri: Option<String>, agent_filename: Option<String> }` + `Event::Image(ImagePayload)` | C1 |
-| `crates/ide-agents/src/acp.rs` | `image_of(&ContentBlock) -> Option<ImagePayload>` beside `text_of`; wired into `event_of`'s `AgentMessageChunk` arm (`.or_else`) so a chunk answers text or image | C1 |
-| `crates/andy-ide/src/agent.rs` | `ImageRef` (the four payload fields, `Eq`-compatible so `Line` keeps `Clone, PartialEq, Eq, Debug`) + `Line::Image(ImageRef)` + `AgentState.images: TranscriptImages`; the `take` match has a placeholder arm for `AgentEvent::Image` | C2, C4 |
-| `crates/andy-ide/src/images.rs` | `ContentKey = [u8; 32]`, `key`, `fit_image`/`FitError`, `ImageEntry`/`ImageFailure`, `TranscriptImages` (`new`/`manual`, `request_image`, `is_pending`, `entry_of`, `next_job`, `apply_result`, `pump`, `get`, `insert`/`CacheError`, `decode_attempts`, `generation`, `clear`), `DecodeJob`/`DecodeResult`/`DecodeOutcome`/`run_decode_job`, `SaveFlow`/`SaveFlowState`/`SaveError`/`save_original`, `sanitize_filename`, `suggested_filename`, `format_name` | C3, C4, C6 |
-| `crates/andy-ide/src/ui/agent.rs` | placeholder arm for `Line::Image` in `transcript`'s match (renders nothing yet) | C5 |
+| `crates/andy-ide/src/markdown_images.rs` | `MarkdownImage { alt, source }`, `ImageSource { File, Data, Remote, Unsupported }`, `Segment { Text, Image }`, `split_answer(&str) -> Vec<Segment>` — pure text work, no IO | 1 |
+| `crates/andy-ide/src/images.rs` | `ImageFailure::{UnreadableFile, ExternalUrl, UnsupportedSource}`; `DecodeOutcome::Known`; `KnownContent` (`contains`/`record`); `SourceJob`; `run_source_job(job, home, &KnownContent) -> DecodeResult`; `expand_home(path, home)`; `TranscriptImages::{request_source, entry_of_source, next_source_job, apply_source_result, content_key_of_source, texture_pixels_source, source_attempts}`; `SaveFlow::open_source`; `suggested_filename_source` | 2, 3, 5 |
+| `crates/andy-ide/src/ui/agent.rs` | three `todo!()` arms in `failure_message` for the new reasons (compile-required: the match is exhaustive over `ImageFailure`) | 4 |
+| `crates/andy-ide/src/ui/agent.rs` | the `Line::Agent` arm's interception: split, render text segments as Markdown under per-segment ids, draw image segments through the source-aware cache; the save form's Markdown branch; S20's strings on screen | 4 (the coder's wiring; no skeleton code, because a `todo!()` in that arm would panic in every existing window test) |
+| `crates/ide-agents/src/*` | nothing — the Markdown door is born from `Event::Text`, which already arrives whole | — |
 
-Every body is a placeholder: no hashing, no decode, no sizing, no write. The two compile-required
-match arms (`take`'s `AgentEvent::Image`, `transcript`'s `Line::Image`) and the `event_of`
-`.or_else` wiring are the only non-declaration code, and each carries a comment naming its card.
+Every new body is a `todo!()` that names its decision and its fill order. The three
+`failure_message` arms and the two `DecodeOutcome::Known` arms in `apply_result` are the only
+non-declaration code in existing files, and each carries its comment; no existing behaviour
+reaches them (an image block can never answer the Markdown door's reasons), which is why
+every pre-existing test stays green on this commit.
 
-## Numbers the criteria state (recorded, asserted where the plan says)
+## Inherited decisions (S1–S13, previous cycle — still binding)
 
-- `HEIGHT_CAP = 240.0` logical points (A1; asserted in T1/T2/T16).
-- `MAX_DECODED_DIM = 4096`, `MAX_PIXELS = 16_777_216`, `MAX_RGBA_BYTES = 64 MiB`,
-  `MAX_ENCODED_BYTES = 32 MiB` (A2 limits; the over-limit path asserted in T12).
-- `DECODE_BUDGET_MS = 100`, `FRAME_BUDGET_MS = 4` — **design targets, not assertions** (P8: no
-  frozen test asserts a wall clock; the tester records measured p50/p95 if a release run is
-  feasible, else reports them unmeasured).
+S1 (MIME→extension map), S3 (the UI strings `Loading image…`, `Cannot decode {FORMAT} in
+this build`, `Missing file`, `Save image`, `already exists`), S5 (dispatch-level dedupe and
+`decode_attempts` counting), S7 (per-line resolution, `keyless` for keyless failures),
+S8 (base64, hashing, limits and PNG decoding happen on the worker side only — this cycle's
+`run_source_job` lives there too), S10 (suggestion priority and `sanitize_filename`), S11
+(fixtures with honestly computed CRCs), S13 (manual `Debug`/`PartialEq` on `ImageEntry`,
+`SaveFlow`'s empty-path "no default" state).
 
-## Decisions pinned by this spec (S1–S12) — downstream cards do not re-decide these
+## Decisions pinned by this spec (S14–S24) — downstream cards do not re-decide these
 
-- **S1.** MIME → extension: `image/png`→`png`, `image/jpeg`→`jpg`, `image/webp`→`webp`,
-  `image/gif`→`gif`, anything else→`bin` (A3 leaves the map's wording open; this is the map).
-- **S2.** A payload whose `encoded_data` is empty is `ImageFailure::MissingFile`: nothing was
-  received, the URI is displayed and never fetched, saving is disabled (A5's "missing file").
-- **S3.** UI strings the frozen tests query (C5/C6 must render them; they are part of the
-  contract): the thumbnail's accessible label is `image {source}` (source = agent filename,
-  else URI leaf, else MIME) so it is found by its source; the loading placeholder says
-  `Loading image…`; an undecodable format says `Cannot decode {FORMAT} in this build` with
-  `{FORMAT}` from `format_name` (JPEG/WebP/GIF, raw MIME otherwise); nothing-received says
-  `Missing file`; the form's heading is `Save image`, its buttons `Save` and `Cancel`, and the
-  existing-target error contains `already exists`.
-- **S4.** `TranscriptImages::new()` is the panel's constructor (background worker, C4);
-  `manual()` starts no thread and is the `Default`; `AgentState::default()` calls `new()`;
-  the frozen UI tests install `manual()` and pump the worker by hand between frames — that is
-  the seam ARCH's "jobs out, answers back" names, and it keeps P8's no-clock promise.
-- **S5.** `decode_attempts()` counts decode jobs ever dispatched, incremented at dispatch
-  (`request_image`), deduplicated by the received base64 text. A repaint of answered content
-  re-reads the entry and dispatches nothing — that is what T5 pins. (Same bytes arriving under
-  a *different* base64 text may decode twice before the keyed insert merges them; recorded as a
-  known bound, not pinned — A2's "one decode" is pinned on the repaint path the criterion
-  describes.)
-- **S6.** Failure mapping in `run_decode_job` (C4): unsupported MIME is named before the bytes
-  are touched (A6); dimensions are read from the header and validated **before any pixel
-  allocation** — zero/invalid → `InvalidDimensions`, over a cap → `SizeLimit`; a header that
-  passes and a decode that fails → `CorruptPng`; text that is not base64 → `InvalidBase64`
-  (no bytes kept). T12's fixtures are built to separate exactly these paths.
-- **S7.** Line-to-entry resolution: `entry_of(&ImageRef)` + `is_pending(&ImageRef)`; failures
-  with no bytes to key by (`InvalidBase64`, `MissingFile`) are kept per line in `keyless`;
-  MIME and source stay per line, only content is shared by key.
-- **S8.** `run_decode_job` is the only place base64, hashing, limits or PNG decoding happen
-  (A2: worker side only). Tests call it directly through `next_job`/`apply_result` — the same
-  function the worker thread calls.
-- **S9.** `SaveFlow` states: `Editing → Cancelled` (before the commit point; zero writes) or
-  `Editing → Saving → Done | Failed(SaveError)` (after which `cancel()` is a no-op). The commit
-  writes exactly the retained original bytes via `save_original` — a uniquely created temporary
-  file in the chosen directory, published without replacing an existing target, cleaned up on
-  failure (P4/D7).
-- **S10.** Suggestion priority (A3): agent-supplied name (sanitized; an unusable name falls
-  through, it is not dropped wholesale) → usable leaf of `source_uri` →
-  `image-<first 12 lowercase hex of the content key>.<ext>`. `sanitize_filename` strips path
-  components and control characters and refuses exactly `.`, `..` and an empty result; a
-  name like `..hidden.png` stays legal. The unmodified source is always displayed alongside
-  (the form reads it from the `ImageRef`; the suggestion never overwrites it).
-- **S11.** T12's zero-width fixture is a 45-byte PNG whose every chunk is well formed (CRCs
-  computed with `zlib.crc32` at spec time, not by hand) and whose IHDR claims width 0, height 1:
-  the header, not the pixels, is what must reject it. T13's JPEG/WebP/GIF fixtures are byte
-  blobs with the right magic numbers (P7).
-- **S12.** `base64 = "0.23"` is added to `andy-ide` as a **dev-dependency only**, for the frozen
-  tests' wire-real payloads (0.23.1 already in the lock — the diff to `Cargo.lock` is one edge
-  line). The product dependency on base64 (and `sha2 0.10`, whose source is present in the local
-  registry cache) is card C4's to add, per P5; the in-crate SHA-256 fallback is validated by
-  T4's published FIPS 180-2 vectors.
-- **S13.** (Rework, task `t_fac55281`.) `ImageEntry`'s `Debug` and `PartialEq` are **manual**,
-  not derived: the `Ready` texture is an opaque UI-thread artifact — the locked `egui 0.36.2`
-  re-exports `TextureHandle` from `epaint 0.36.2`, which declares it with manual `Clone`+`Drop`
-  only, no `Debug`, no `PartialEq` — so it is never formatted and never compared. Entries stand
-  equal when their content stands equal: same kept bytes and dimensions for `Ready`, same reason
-  and kept bytes for `Failed`; `Debug` names the standing and a byte count, never the bytes
-  themselves and never the texture. ARCH's `Ready { original, dimensions, texture }` shape is
-  untouched. `DecodeJob` derives `PartialEq` (its fields, `ImageRef` and `SessionGeneration`,
-  both carry it), which T5's `assert_eq!(cache.next_job(), None)` needs. `SaveFlow::open` with
-  no workspace root holds the **empty path** — A3's "no default exists" state, which the form
-  (card C6) says aloud while requiring an explicit directory; no directory is ever invented.
+- **S14.** The interception is render-time, in `ui/agent.rs::transcript`'s `Line::Agent`
+  arm, before `markdown::answer`. An answer whose split is one `Text` segment renders
+  exactly as it did before this cycle — zero regression path. Multi-segment answers render
+  in order, each text segment under its own egui id derived from the line's index and the
+  segment's place in it. Streaming is why the split is at render time: the line grows chunk
+  by chunk, and an incomplete `![alt](fi` is still just words until it closes. The parser is
+  not part of `ui/markdown.rs`, and `egui_commonmark`'s `load-images` stays off.
+- **S15.** Sources, after trimming the whitespace Markdown allows around them, verbatim
+  otherwise: `file:///…` with an **empty** host, a bare `/absolute/path`, and `~/…` are
+  `File` (the path as written, `~` and all — expansion is the worker's, at read time, via
+  `expand_home`; `~name/…`, another user's home, is refused); `data:<image
+  mime>;base64,<text>` is `Data` (MIME and base64 verbatim — the same payload an image
+  block carries); `http://` and `https://` (case-insensitive, like every scheme here) are
+  `Remote`, never loaded; everything else — unknown scheme, relative path, empty source,
+  `file://host/…`, `data:` that is not a base64 image — is `Unsupported`, refused before
+  any read. No percent-decoding: a percent-encoded path is read as written and fails
+  honestly if nothing by that name exists (recorded limit, not a promise). Only the inline
+  form is an image; reference-style `![alt][ref]` and an escaped `\!` stay words.
+- **S16.** File scope: **any** absolute path or `~/…` path is read. The panel displays a
+  file the owner's own agent, running with the owner's authority, chose to name; it does
+  not execute anything, and a path outside the workspace is not a privilege boundary — the
+  refusal case is the placeholder, never a panic, never a silent blank.
+- **S17.** The read order, every check before the memory it guards: expand `~` →
+  metadata size against `MAX_ENCODED_BYTES` (over → `SizeLimit`, **no read, no bytes
+  kept**; missing/unreadable/not-a-file → `UnreadableFile`, no bytes) → read → `key` →
+  registry (`KnownContent`) hit → answer `DecodeOutcome::Known`, no second decode → MIME
+  from the extension (`png`, `jpg`/`jpeg`, `webp`, `gif`; no known extension claims nothing
+  and is tried as PNG) → non-PNG claim → `UnsupportedFormat { format_name(mime) }`, bytes
+  kept saveable → the same `MAX_DECODED_DIM`/`MAX_PIXELS`/`MAX_RGBA_BYTES` checks from the
+  header and the same PNG decode the wire door runs. A `Data` source never touches a file:
+  its base64 text is length-checked against the implied `MAX_ENCODED_BYTES` **before** it is
+  decoded, then walks the identical path. The decode and limit logic is the wire door's,
+  shared — no copy of it exists in the new code.
+- **S18.** The cache seam mirrors the wire door's, one method per step. A `MarkdownImage`
+  identifies a line the way an `ImageRef` does; a **read is deduplicated by the source's
+  own text** (two lines over one path, different alts: one read, two standings, filed
+  through the path's recorded key); content is filed under the one `ContentKey` either
+  door computes. `Remote` and `Unsupported` are never dispatched: `request_source` files
+  their `Failed` standing on the UI thread, and `source_attempts` stays 0 — A4's "no
+  request" is proven by there being no job a worker could fetch with. `source_attempts` is
+  the S5 mirror: dispatched source jobs, ever.
+- **S19.** One file, both doors, one decode: the worker loop records every answer's key
+  into `KnownContent` (either door), and `run_source_job` consults it before any pixel
+  work — a hit answers `DecodeOutcome::Known` (bytes kept for saving, no decode), and
+  `apply_source_result` files the line under the entry the key already holds. The
+  reverse-order case (the Markdown link answered first, the image block second) is the
+  known bound the previous cycle's S5 already recorded: the wire door's `run_decode_job`
+  signature is frozen and cannot consult the registry, so its CPU may decode once more —
+  with no second read, no second entry, no second texture, one key (M07 pins the order the
+  criterion's own sentence walks: the block first, then the link).
+- **S20.** The strings the frozen tests query (part of the contract): `External URL not
+  loaded` for `ExternalUrl`; `Cannot read the file` for `UnreadableFile`; `Unsupported
+  source` for `UnsupportedSource`; pending is S3's `Loading image…`; unsupported formats
+  keep S3's `Cannot decode {FORMAT} in this build`. The source line under every standing:
+  the path as written for `File`, `format_name(mime)` for `Data` (a base64 wall is not
+  shown), the URL for `Remote`, the source as written for `Unsupported`. The thumbnail's
+  accessible label is `image {source}` (the S3 rule, this door's source). The alt is the
+  caption line under a pending or failed placeholder — never on success.
+- **S21.** The save flow is one form for both doors: `SaveFlow::open_source` mirrors
+  `open` (workspace root as the default directory, the empty path when there is none),
+  `suggested_filename_source`'s priority is the sanitized **alt** (an unusable alt falls
+  through, it is not dropped wholesale — S10's rule), then a usable leaf of a file source,
+  then `image-<12 hex>.<ext>` by S1's map (`Data` yields no leaf). The form's Markdown
+  branch resolves its entry through `entry_of_source` and commits the entry's original
+  bytes — the linked file's own bytes, never the thumbnail's pixels.
+- **S22.** `DecodeOutcome::Known` answers only from `run_source_job`; the two matches in
+  the wire door's `apply_result` carry defensive `return` arms for it, and no wire answer
+  ever reaches one.
+- **S23.** The fit is the wire door's: a `Ready` source entry carries the file's true
+  dimensions, and `fit_image`/`HEIGHT_CAP` are unchanged — there is no second fitter.
+- **S24.** `split_answer` is a pure function of the words: no IO, no clock, no env. An
+  answer with no image is exactly one `Text` segment, its whole text; the words of every
+  answer come back byte for byte (M01/M04 pin both). Code spans and code fences are immune,
+  however much they look like an image (M03). The parser's mechanics (hand-rolled scanner
+  or `pulldown_cmark`, already a dependency) are the coder's; the frozen tests pin the
+  behaviour, not the mechanism.
 
 ## Test map — one line per test, each naming its criterion
 
-| Test | Criterion | Card | Where | What it proves | Skeleton RED reason |
-| --- | --- | --- | --- | --- | --- |
-| T1 `t01_fit_image_preserves_aspect_and_fits_the_column` | A1 | C3 | `image_tests.rs` | Aspect kept, never upscaled, width fills the column, height follows the ratio | `fit_image` is a placeholder: answers `Err` |
-| T2 `t02_fit_image_caps_the_height_at_240` | A1 | C3 | `image_tests.rs` | The 240.0 cap holds for tall sources, ratio intact, sizes finite and positive | same |
-| T3 `t03_fit_image_refuses_invalid_input` | A1 | C3 | `image_tests.rs` | Zero dims and non-finite/non-positive limits are `FitError`s — never a division by zero; a valid control answers first | same (the control fails first) |
-| T4 `t04_the_content_key_is_sha256_of_the_original_bytes` | A2 | C4 | `image_tests.rs` | The key is SHA-256 of the decoded bytes, pinned to the FIPS 180-2 vectors; same bytes one key, different bytes two | `key` returns `[0; 32]` |
-| T5 `t05_one_content_one_decode_across_repaints` | A2 | C4 | `image_tests.rs` | One decode per content across repeated requests and repaints; the entry is filed under its key | `request_image` is a no-op: `decode_attempts` is 0 |
-| T6 `t06_the_cache_dies_with_the_transcript_and_discards_late_answers` | A2 | C4 | `image_tests.rs` | `clear` empties the cache and moves the era; a stale-generation result is discarded, not filed | `next_job` answers `None`: no job was ever queued |
-| T7 `t07_the_suggestion_follows_the_priority_and_the_mime` | A3 | C6 | `image_tests.rs` | Agent name → URI leaf → `image-<12 hex>.<ext>`; the MIME map (S1); nothing derivable → no suggestion | `suggested_filename` answers `None` |
-| T8 `t08_the_suggestion_is_a_safe_leaf` | A3 | C6 | `image_tests.rs` | Components and control characters stripped; `.`/`..`/empty refused (S10) | `sanitize_filename` answers `None` |
-| T9 `t09_the_saved_file_is_the_original_bytes` | A3 | C6 | `image_tests.rs` | A successful save writes byte-identical original bytes under the chosen name | `commit` is a no-op: the flow never reaches `Done`, nothing is written |
-| T10 `t10_cancelling_writes_nothing` | A4 | C6 | `image_tests.rs` | Cancel before the commit closes the form and leaves the directory untouched | `cancel` is a no-op: the state stays `Editing` |
-| T11 `t11_a_save_that_cannot_happen_says_so` | A4 | C6 | `image_tests.rs` | An existing target is `Failed(TargetExists)`, never overwritten, no temporary litter; a missing directory is a visible `Failed`, no panic | `commit` is a no-op: the state stays `Editing` |
-| T12 `t12_broken_payloads_fail_with_named_reasons` | A5 | C4 | `image_tests.rs` | Invalid base64 / truncated PNG / zero-width PNG / over-limit each answer the named `ImageFailure`; bytes kept saveable exactly when they existed (S6) | no job is ever queued: the broken payload has no entry at all |
-| T13 `t13_unsupported_formats_are_named_and_saveable` | A6 | C4 | `image_tests.rs` | JPEG/WebP/GIF are refused with `UnsupportedFormat { format }` naming the supplied format; bytes stay saveable; `format_name` maps the four MIMEs and names an unknown one as itself | no entry exists; `format_name` answers `""` |
-| T14 `t14_nothing_received_is_a_missing_file_that_cannot_be_saved` | A5 | C6 | `image_tests.rs` | Empty payload + URI → `MissingFile`, no invented bytes, nothing offered for saving (S2) | no entry exists |
-| T15 `an_image_chunk_answers_as_one_image_event` | A5/A6 | C1 | `acp.rs::image_spec_tests` | An image block answers as one `Event::Image` with base64, MIME and URI verbatim and no invented filename; the message's text still answers as text, in order | **proven RED by execution** (below) |
-| T16 `t16_an_image_line_renders_a_thumbnail_of_the_fitted_size` | A1/A7 | C5 | `image_gui_tests.rs` | An image line renders a clickable, source-labelled thumbnail; the tall fixture makes the expected frame width-independent (80×640 → 30×240); a wide neighbour stays inside the transcript's measured column | the `Line::Image` arm renders nothing: no widget carries the source |
-| T17 `t17_an_undecodable_format_is_named_on_screen` | A6/A5 | C5 | `image_gui_tests.rs` | A JPEG-mime line renders `Cannot decode JPEG in this build` and keeps the source visible (also T13's window half) | same: nothing renders |
-| T11 (window half) `t11_a_save_into_an_existing_target_is_an_error_on_screen` | A4 | C5+C6 | `image_gui_tests.rs` | Click opens the `Save image` form (directory = workspace root, prefilled name from the URI); Save into the existing target shows the `already exists` error and the file on disk is unchanged | no thumbnail to click: the form never opens |
-| T14 (window half) `t14_nothing_received_is_a_missing_file_on_screen` | A5 | C5+C6 | `image_gui_tests.rs` | A nothing-received line shows `Missing file` with its source and offers no save | nothing renders |
+| Test | Criterion | Where | What it proves | RED reason |
+| --- | --- | --- | --- | --- |
+| M01 `m01_every_accepted_source_form_is_recognized_around_verbatim_text` | A8 | `markdown_image_tests.rs` | `file:///`, `/abs`, `~/`, `data:`, `https://`, `http://` each classify, and the words around them come back byte for byte | `split_answer` is a `todo!()` |
+| M02 `m02_the_alt_keeps_spaces_and_nested_brackets` | A8 | `markdown_image_tests.rs` | An alt keeps spaces and nested brackets; a balanced-paren destination holds; an empty alt is still an image | same |
+| M03 `m03_code_is_immune_to_image_syntax` | A8 | `markdown_image_tests.rs` | Code spans, fences, `\!` escapes and reference-style links are not images | same |
+| M04 `m04_an_answer_without_images_is_one_unchanged_segment` | A8/S14 | `markdown_image_tests.rs` | No image → one `Text` segment, whole — the zero-regression fast path | same |
+| M05 `m05_unknown_schemes_and_relative_paths_are_refused_by_name` | A8 | `markdown_image_tests.rs` | ftp/relative/`file://host`/non-base64 `data:`/empty refuse as `Unsupported`, source kept as written (trimmed) | same |
+| M06 `m06_a_markdown_file_reads_and_decodes_once_for_the_line` | A1/A3 | `markdown_image_tests.rs` | One read per source across frames and repaints; a second line over the same path reads nothing; `expand_home`'s rule; the file's true dims feed the one `fit_image` | `request_source`/`run_source_job`/`expand_home` are `todo!()`s |
+| M07 `m07_one_file_through_both_doors_decodes_once` | A3/A5 | `markdown_image_tests.rs` | The wire door's file, then the Markdown link: answer `Known`, one key, one shared entry, silent repaint | `KnownContent`/`run_source_job`/the cache seam are `todo!()`s |
+| M08 `m08_a_data_uri_needs_no_file_and_respects_the_limits` | A2 | `markdown_image_tests.rs` | `data:` decodes with no file anywhere; an over-cap base64 text refuses before decoding, keeping nothing | `run_source_job` is a `todo!()` |
+| M09 `m09_broken_sources_fail_with_named_reasons` | A5 | `markdown_image_tests.rs` | Missing file, a directory, truncated PNG, zero-width PNG (honest CRCs, S11's standard), over-dimension PNG, over-cap sparse file (never read), broken base64 — each answers its named reason, keeping exactly the bytes it honestly has | same |
+| M10 `m10_a_named_non_png_is_named_and_saveable` | A6 | `markdown_image_tests.rs` | `.jpg`/`.webp`/`.gif` refuse naming JPEG/WebP/GIF with bytes kept; a PNG under no extension decodes | same |
+| M11 `m11_a_remote_url_is_never_loaded` | A4 | `markdown_image_tests.rs` | `http`/`https`/refused sources: standing filed on the UI thread, `source_attempts` 0, no job in any queue, no bytes to save | `request_source`/`entry_of_source` are `todo!()`s |
+| M12 `m12_the_save_flow_writes_the_original_bytes_under_the_alts_name` | A7 | `markdown_image_tests.rs` | Suggestion priority (alt → leaf → `image-<hex>`); `open_source`'s commit writes the file's own bytes; an existing target is `TargetExists`, never overwritten | `SaveFlow::open_source`/`suggested_filename_source` are `todo!()`s |
+| M13 `m13_a_markdown_link_renders_a_fitted_thumbnail` | A1 | `gui_tests.rs::markdown_images_gui` | `![alt](file:///…)` draws a thumbnail capped at `HEIGHT_CAP`, aspect kept, and the prose around it survives | the pump reaches `next_source_job`'s `todo!()` (S18) before any widget could exist |
+| M14 `m14_a_remote_url_renders_a_placeholder_and_loads_nothing` | A4 | `gui_tests.rs::markdown_images_gui` | `https://` draws `External URL not loaded` with the URL and the alt caption, and no job exists that could fetch | no placeholder renders, no seam answers |
+| M15 `m15_clicking_a_markdown_thumbnail_saves_the_original_under_the_alt` | A7 | `gui_tests.rs::markdown_images_gui` | Click → `Save image` → Save writes the linked file's bytes under the alt's name, `Saved` on screen | the pump reaches `next_source_job`'s `todo!()` (S18) — no thumbnail exists to click |
 
-Coverage per PLAN §4: A1 (T1–T3, T16), A2 (T4–T6 + budgets as recorded targets), A3 (T7–T9),
-A4 (T10–T11 both halves), A5 (T12, T14 both halves, T15), A6 (T13, T17), A7 (this map itself:
-A7 names T1–T4, T7–T9, T16 — all present), A8 (the tester lane's gate on `TEST-REPORT.md`; no
-`#[ignore]`, no skip, no weakened assertion in this commit).
+Coverage per the card's A8: recognition and forms (M01–M04), source choice and scheme
+refusal (M05, M11), limits and `fit_image` for the new path (M06, M08, M09, M13), and the
+GUI proofs the card names (M13, M14). A1 (M06, M13), A2 (M08), A3 (M06, M07), A4 (M11,
+M14), A5 (M07, M09, M11), A6 (M10), A7 (M12, M15), A8 (this map; no `#[ignore]`, no skip,
+no weakened assertion in this commit — A9 belongs to the tester's lane).
 
-## The gate, as executed (facts, not hopes)
+## The gate, as executed
 
-The mandated command is `nix develop --command cargo test` from the workspace root (AGENTS.md).
-**This container has no `nix` and no cargo on PATH** (`bash: nix: command not found`; verified
-`find`-wide). The only toolchain present is the hermes rustup at
-`/home/hermes/.rustup/toolchains/stable-x86_64-unknown-linux-gnu` (rustc/cargo 1.100.1), whose
-binaries need the host loader explicitly and whose nix lld wrapper is unusable here. To run
-anything at all, the spec-author built with: rustc via `/lib64/ld-linux-x86-64.so.2`,
-`RUSTC` shimmed, `RUSTFLAGS="-Clink-self-contained=-linker"`, `ld.lld` shimmed to the system
-GNU ld, `CARGO_HOME` on a scratch dir symlinked to the warm 1.9G registry, `--offline`.
-These are environment workarounds, recorded so the run below is reproducible; the tester's
-`nix develop --command cargo test` remains the gate of record.
-
-1. `cargo test -p ide-agents --offline` → **exit 101, and the right RED**:
-   `35 passed; 1 failed; 0 ignored` — the one failure is
-   `acp::image_spec_tests::an_image_chunk_answers_as_one_image_event`, panicking at
-   `crates/ide-agents/src/acp.rs:1878`: *"an image chunk the panel can show answers as an
-   event"* — i.e. `image_of` is a placeholder and the image chunk was not extracted. Every
-   pre-existing ide-agents test stays green with the skeleton in place.
-2. `cargo check --workspace --all-targets --offline` → **exit 101, every crate in the
-   workspace compiles except `notify-rust`**, whose failure blocks `andy-ide` (and only it in
-   this cycle's scope).
-3. `cargo check -p notify-rust --offline` → **exit 101**: `E0433 cannot find 'zvariant' in the
-   list of imported crates` at `notify-rust-4.18.2/src/xdg/mod.rs:552`, a derive
-   (`zvariant::Type`) that names an extern crate notify-rust does not depend on — against the
-   lock's `zbus 5.19.0` / `zvariant 5.15.1`. This failure is in a third-party crate's source,
-   touches no workspace file, predates this cycle (the same z-stack is in the lock at the
-   previous lock-touching commit `0016cdf^`), and is reproduced without any skeleton change.
-   **It is the repository's own dependency wall, not this artifact's**, and it will meet
-   whichever lane runs `cargo test` next, on any compiler: a missing extern crate is not a
-   rustc-version artefact.
-
-**Not verified here, and why:** the `andy-ide` half of the gate (its compile and the RED of
-T1–T14, T16/T17, T11/T14 window halves) could not be executed in this container, because the
-pre-existing `notify-rust` wall is upstream of `andy-ide` in its dependency graph. Every API
-the frozen tests reference was pinned against the read sources at commit `6a6b54b`, and the
-whole rest of the workspace — including `ide-agents` with the skeleton, and every other
-`andy-ide` dependency — compiles; but "compiles" for `andy-ide` itself is a claim this card
-does not make. The reviewer (`t_de235466`) should judge the static side and the proven RED
-above; the tester (`t_3d9799ea`) will meet the `notify-rust` wall first — when it does, that
-failure is triage's to route (a dependency fix predating this cycle), and only after it the
-RED of the frozen tests can be read. No test was skipped, ignored or weakened to get here (A8).
-
-## Rework (task `t_fac55281`): the skeleton compiles — the six errors, cured
-
-The reviewer gate (`t_de235466`, REVIEW.md run-30 verdict + run-31 addendum) returned the
-skeleton at `d20951a`: `cargo check -p andy-ide --all-targets` fails with six errors — two in
-the skeleton's own non-test code, four frozen-test/skeleton trait mismatches. This commit
-(parent `d20951a`) cures all six in `images.rs` and this file, touching no frozen region:
-
-1. `ImageEntry`: `#[derive(Clone, Debug)]` → `#[derive(Clone)]` + **manual** `Debug`/`PartialEq`
-   (S13). Cures E0277 at `images.rs:122` (`TextureHandle` implements no `Debug`) and the three
-   E0369 at `image_tests.rs:248/262/267` — `assert_eq!(cache.entry_of(..), None)` needs
-   `PartialEq`, and `assert_eq!` needs `Debug` on both sides; `{entry:?}` in T5/T12/T13/T14
-   panic messages is served by the manual `Debug`.
-2. `DecodeJob`: derives `PartialEq`. Cures E0369 at `image_tests.rs:230`
-   (`assert_eq!(cache.next_job(), None)`).
-3. `SaveFlow::open`: `default_directory.unwrap_or(Path::new(""))` — the explicit empty path
-   that carries A3's "no default exists" state (S13). Cures E0277 at `images.rs:374`
-   (`&Path: Default` does not exist).
-
-### The gate, re-executed by this rework (facts, commands, exit codes)
-
-`nix develop` is **not executable in this container** — re-verified this run: no `/nix` store,
-no nix binary anywhere on PATH or disk. (The reviewer's run-31 environment, which had nix
-2.34.8, is a different container; its addendum amends the routing note, not this container's
-reality.) The probe method REVIEW.md documents as reproducible was therefore used, as the
-original run had to: the rustup 1.100.1 toolchain through the host loader (`RUSTC` shim,
-`RUSTFLAGS="-Clink-self-contained=-linker"`, `ld.lld` shimmed to the system GNU ld,
-`CARGO_HOME` scratch-symlinked to the warm 1.9G registry, `--offline`), against a **scratch
-copy** of this commit's tree (never committed; no workspace file is touched by the probe) with
-the three **vendored, probe-only** third-party patches the reviewer's run-30 used
-(`[patch.crates-io]` adding the `zvariant` dependency each manifest forgot: notify-rust 4.18.2,
-atspi-proxies 0.13.0, accesskit_unix 0.21.1). The judged crates were `cargo clean -p`ed first
-and their fresh `Checking`/`Compiling` lines verified, per the rework card's cache-hazard
-protocol; the warm target dir is this cycle's first spec-author run's own (same container, same
-toolchain).
-
-1. `cargo check -p andy-ide --all-targets --offline` → **exit 0**: zero errors on the bin and
-   the test target (34.03s) — only dead-code warnings, the expected skeleton condition (the API
-   is declared, no consumer yet). The six errors are gone.
-2. `cargo test -p ide-agents --offline` → **exit 101, the right RED**: `35 passed; 1 failed;
-   0 ignored` — the failure is `acp::image_spec_tests::an_image_chunk_answers_as_one_image_event`
-   at `crates/ide-agents/src/acp.rs:1878` ("an image chunk the panel can show answers as an
-   event"), i.e. T15 red because `image_of` yields nothing; every pre-existing ide-agents test
-   green. One-for-one with run-30's and run-31's facts.
-3. `cargo test -p andy-ide --offline` → **exit 101, the intended RED**: `688 passed; 18 failed;
-   1 ignored; 0 filtered out` (9.86s of tests). The 18 failures are exactly this cycle's frozen
-   tests and nothing else — `image_tests::t01`…`t14` (all fourteen) and `image_gui_tests::{t11_a_save_into_an_existing_target_is_an_error_on_screen,
-   t14_nothing_received_is_a_missing_file_on_screen,
-   t16_an_image_line_renders_a_thumbnail_of_the_fitted_size,
-   t17_an_undecodable_format_is_named_on_screen}` — each failing on a placeholder's answer
-   (`fit_image` answers `Err`, `key` returns `[0; 32]`, the no-op cache never files an entry,
-   the save flow never leaves `Editing`, no thumbnail renders), never on a type mismatch: the
-   panics read "a JPEG payload has no entry at all", "the placeholder does not say the build
-   cannot decode this format", and their kin. The `1 ignored` is the pre-existing
-   `notify::try_the_desk::a_real_notification_reaches_the_desk` — `--ignored --list` proves it
-   is the crate's only ignored test, so no frozen test carries one. The 688 passing include
-   every other pre-existing andy-ide test: the skeleton changes no behaviour.
-
-The E0433 dependency wall run-30 met is a property of this container's rustup environment, not
-of the tree: the probe's three vendored patches exist only to get past it, and none of the six
-errors involves a patched crate — they are trait-resolution facts in workspace source, and so
-are their fixes. `nix develop --command cargo check/test` remains the gate of record
-(AGENTS.md); the reviewer card `t_de235466` re-executes it under the canonical environment when
-this card completes, per the rework card's acceptance gate.
+- command: `bash ~/.hermes/scripts/gate-lock.sh -- nix develop --command cargo test --workspace --offline --no-fail-fast`, from the worktree root, `CARGO_TARGET_DIR=.targets/t_0aaee2f7` — the lock was held at once, **waited 0s**, released on the command's own exit.
+- exit code **101 — the designed RED of this stage**: every failure is one of the fifteen frozen tests above, stopped at a named `todo!()` seam or the missing interception. The log carries no compile error, and `nix develop --command cargo fmt --check` exits 0 — the rustfmt trap of rework card `t_a01cab43` is not repeated.
+- 41 suites ran, the count `.kanban/BASELINE.md` itself measures; no suite dropped, nothing skipped: **1019 passed, 16 failed, 1 ignored** workspace-wide, the ignored one being BASELINE's own pre-existing `notify::try_the_desk`.
+- `-p andy-ide --bin andy-ide`: `705 passed; 16 failed; 1 ignored` in 316.80 s — 722 tests in all, exactly the 0.3.0 reference's 707 plus this cycle's fifteen.
+- The sixteen: M01–M15, plus `app::real_highlight_tests::the_uses_of_a_type_are_found_in_the_file`, which waited 300 s for a real rust-analyzer while the whole suite ran ("no highlights came back in 300 s; status \"4 symbols in lib.rs\", server true, occurrences 0") and passes alone under the same lock (`1 passed; 721 filtered out`, exit 0) — the timing flake BASELINE.md warns about, in files this diff does not touch.
+- Where each frozen test stopped, measured: M01–M05 `split_answer` (S14/S15); M06 `expand_home` (S17); M07–M11 `request_source` (S18); M12 `suggested_filename_source` (S21); M13 and M15 the pump's `next_source_job` (S18); M14 the unrendered placeholder ("a remote URL did not say it is not loaded"). The seams each row of the map names are the ones the test keeps driving once the earlier ones are filled.
+- The freeze, as measured: `git diff HEAD --numstat` shows `gui_tests.rs` additions-only (234/0) and no `image_tests.rs`, `image_gui_tests.rs` or `crates/ide-agents/src/*` in the diff at all.
 
 ## Frozen from this commit
 
-`crates/andy-ide/src/image_tests.rs`, `crates/andy-ide/src/image_gui_tests.rs`,
-`crates/ide-agents/src/acp.rs::image_spec_tests`. Everything else in this commit is the
-coder's to fill, card by card, in the order C1 → C6.
+`crates/andy-ide/src/markdown_image_tests.rs` and the `markdown_images_gui` mod appended to
+`crates/andy-ide/src/gui_tests.rs`. Everything else in this commit — the skeleton in
+`markdown_images.rs`, the seams in `images.rs`, the three placeholder arms in
+`ui/agent.rs`, the two module lines in `main.rs` — is the coder's to fill, in the order
+1 (parser) → 2 (source read) → 3 (cache seam) → 4 (drawing and wiring) → 5 (save seam).

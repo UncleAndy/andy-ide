@@ -14,6 +14,9 @@ mod image_tests;
 mod images;
 mod log;
 mod lsp;
+#[cfg(test)]
+mod markdown_image_tests;
+mod markdown_images;
 mod mcp;
 mod notify;
 mod rename;

@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use egui::Ui;
 
-use crate::agent::{ImageRef, Line, SaveForm};
+use crate::agent::{ImageRef, Line, SaveDoor, SaveForm};
 use crate::images::{
     HEIGHT_CAP, ImageEntry, ImageFailure, SaveError, SaveFlow, SaveFlowState, fit_image,
     format_name,
 };
+use crate::markdown_images::{ImageSource, MarkdownImage, Segment, split_answer};
 use crate::state::AppState;
 use ide_agents::{AgentCommand, Model};
 
@@ -1519,16 +1520,34 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                 // `Color32::PLACEHOLDER` sections, and what those glyphs look like is
                                 // decided by the text colour of the ui (`epaint/tessellator.rs`: a
                                 // placeholder becomes the fallback colour of the shape).
-                                ui.scope(|ui| {
-                                    ui.visuals_mut().widgets.noninteractive.fg_stroke.color =
-                                        answer_ink(ui);
-                                    super::markdown::answer(
-                                        ui,
-                                        &mut state.commonmark,
-                                        egui::Id::new(("agent-answer", index)),
-                                        text,
-                                    );
-                                });
+                                // The answer's images are walked in here, on the render frame, before
+                                // the renderer could degrade them to alt text (S14): the words come
+                                // back as text segments and are drawn by the renderer exactly as
+                                // they stood, each under an id of its own place, and every image is
+                                // drawn by the corridor an image block takes.
+                                let segments = split_answer(text);
+                                for (place, segment) in segments.iter().enumerate() {
+                                    match segment {
+                                        Segment::Text(words) => {
+                                            ui.scope(|ui| {
+                                                ui.visuals_mut()
+                                                    .widgets
+                                                    .noninteractive
+                                                    .fg_stroke
+                                                    .color = answer_ink(ui);
+                                                super::markdown::answer(
+                                                    ui,
+                                                    &mut state.commonmark,
+                                                    egui::Id::new(("agent-answer", index, place)),
+                                                    words,
+                                                );
+                                            });
+                                        }
+                                        Segment::Image(image) => {
+                                            draw_markdown_image(ui, state, image, wrap);
+                                        }
+                                    }
+                                }
                             }
                             Line::Image(image) => {
                                 draw_image_line(ui, state, image, wrap);
@@ -1616,6 +1635,12 @@ fn failure_message(reason: &ImageFailure) -> String {
         ImageFailure::UnsupportedFormat { format } => {
             format!("Cannot decode {format} in this build")
         }
+        // (task t_0aaee2f7, S20) The Markdown door's three reasons. Placeholder arms, required
+        // to compile: no image block ever answers them, so no existing line of behaviour
+        // reaches one. The coder's drawing card fills them with S20's words.
+        ImageFailure::UnreadableFile => "Cannot read the file".to_owned(),
+        ImageFailure::ExternalUrl => "External URL not loaded".to_owned(),
+        ImageFailure::UnsupportedSource => "Unsupported source".to_owned(),
     }
 }
 
@@ -1656,6 +1681,147 @@ fn upload_texture(
     Some(handle)
 }
 
+/// The source of a Markdown image as the word line under a placeholder says it (S20): a file as
+/// the link wrote its path, a `data:` link as the name of its claimed format, a remote link as
+/// its URL, a refused one as the source it named.
+fn source_of_markdown(image: &MarkdownImage) -> String {
+    match &image.source {
+        ImageSource::File(path) => path.to_string_lossy().into_owned(),
+        ImageSource::Data { mime_type, .. } => format_name(mime_type),
+        ImageSource::Remote { url } => url.clone(),
+        ImageSource::Unsupported { source } => source.clone(),
+    }
+}
+
+/// What a reader with no eyes is told the picture is — the same `image {source}` label an image
+/// block's thumbnail carries, so both doors answer one query the same number of times.
+fn label_of_markdown(image: &MarkdownImage) -> String {
+    format!("image {}", source_of_markdown(image))
+}
+
+/// Uploads a Markdown image's ready pixels and drops them, the mirror of the image block's
+/// upload: the texture is UI-thread work, the entry keeps only what it answers.
+fn upload_source_texture(
+    ui: &mut Ui,
+    state: &mut AppState,
+    image: &MarkdownImage,
+) -> Option<egui::TextureHandle> {
+    let (content_key, pixels) = state.agent.images.texture_pixels_source(image)?;
+    let name = format!(
+        "markdown-{}",
+        content_key
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let image_data = egui::ColorImage::from_rgba_unmultiplied(
+        [pixels.width() as usize, pixels.height() as usize],
+        pixels.as_raw(),
+    );
+    let handle = ui
+        .ctx()
+        .load_texture(name, image_data, egui::TextureOptions::default());
+    state.agent.images.set_texture(content_key, handle.clone());
+    state.agent.images.clear_pixels(&content_key);
+    Some(handle)
+}
+
+/// Opens the save form for one Markdown image of an answer: the form the image-block door opens,
+/// filled from this link's key and the name its alt gives it (S21).
+fn open_source_save_form(state: &mut AppState, image: &MarkdownImage) {
+    let content_key = state.agent.images.content_key_of_source(image);
+    let directory = state
+        .project
+        .as_ref()
+        .map(|project| project.root().to_path_buf());
+    state.agent.save_form = Some(SaveForm {
+        door: SaveDoor::Link(image.clone()),
+        flow: SaveFlow::open_source(image, content_key.as_ref(), directory.as_deref()),
+    });
+}
+
+/// One image of an answer's Markdown, drawn by the corridor an image block's line takes (S14).
+///
+/// The standing of the source is read on every frame; the file itself is read at most once per
+/// source text, in the reader thread (S18). The ready thumbnail shows its source only through the
+/// `image {source}` label — mirroring [`draw_image_line`] — so the weak word line belongs to the
+/// pending and failed placeholders and to the degraded fallbacks, never under a drawn picture.
+fn draw_markdown_image(ui: &mut Ui, state: &mut AppState, image: &MarkdownImage, wrap: f32) {
+    let images = &mut state.agent.images;
+    images.pump_sources();
+    images.request_source(image, images.generation());
+    let entry = images.entry_of_source(image).cloned();
+    let source = source_of_markdown(image);
+    match entry {
+        Some(ImageEntry::Ready { dimensions, .. }) => {
+            let uploaded = state
+                .agent
+                .images
+                .entry_of_source(image)
+                .is_some_and(|entry| matches!(entry, ImageEntry::Ready { texture: None, .. }));
+            let handle = if uploaded {
+                upload_source_texture(ui, state, image)
+            } else {
+                match state.agent.images.entry_of_source(image) {
+                    Some(ImageEntry::Ready {
+                        texture: Some(handle),
+                        ..
+                    }) => Some(handle.clone()),
+                    _ => None,
+                }
+            };
+            let fitted = handle.and_then(|handle| {
+                fit_image(dimensions, wrap, HEIGHT_CAP)
+                    .ok()
+                    .map(|size| (handle, size))
+            });
+            match fitted {
+                Some((handle, (width, height))) => {
+                    let response = ui.add(
+                        egui::Image::from_texture(&handle)
+                            .fit_to_exact_size(egui::vec2(width.max(1.0), height.max(1.0)))
+                            .maintain_aspect_ratio(false)
+                            .sense(egui::Sense::click())
+                            .alt_text(label_of_markdown(image)),
+                    );
+                    if response.clicked() {
+                        open_source_save_form(state, image);
+                    }
+                }
+                // The degraded branch an image block also keeps: no texture, or no size it could
+                // stand in this width. The word line is all that is left.
+                None => {
+                    chrome(ui, egui::RichText::new(source.as_str()).weak());
+                }
+            }
+        }
+        Some(ImageEntry::Failed { reason, .. }) => {
+            let ink = ui.visuals().error_fg_color;
+            chrome(ui, egui::RichText::new(failure_message(&reason)).color(ink));
+            chrome(ui, egui::RichText::new(source.as_str()).weak());
+            if !image.alt.is_empty() {
+                chrome(ui, egui::RichText::new(image.alt.as_str()).weak());
+            }
+            let savable = state
+                .agent
+                .images
+                .entry_of_source(image)
+                .and_then(ImageEntry::save_bytes)
+                .is_some();
+            if savable && ui.button("Save image").clicked() {
+                open_source_save_form(state, image);
+            }
+        }
+        Some(ImageEntry::Pending) | None => {
+            chrome(ui, egui::RichText::new("Loading image…").weak());
+            chrome(ui, egui::RichText::new(source.as_str()).weak());
+            if !image.alt.is_empty() {
+                chrome(ui, egui::RichText::new(image.alt.as_str()).weak());
+            }
+        }
+    }
+}
+
 /// Opens the save form for one line's image: directory prefilled with the workspace root, name
 /// prefilled with the suggestion, bytes still the agent's (A3).
 fn open_save_form(state: &mut AppState, image: &ImageRef) {
@@ -1665,7 +1831,7 @@ fn open_save_form(state: &mut AppState, image: &ImageRef) {
         .as_ref()
         .map(|project| project.root().to_path_buf());
     state.agent.save_form = Some(SaveForm {
-        image: image.clone(),
+        door: SaveDoor::Block(image.clone()),
         flow: SaveFlow::open(image, content_key.as_ref(), directory.as_deref()),
     });
 }
@@ -1840,12 +2006,20 @@ fn save_form(ui: &mut Ui, state: &mut AppState) {
         close = true;
     }
     if save {
-        let original = state
-            .agent
-            .images
-            .entry_of(&form.image)
-            .and_then(|entry| entry.save_bytes())
-            .cloned();
+        let original = match &form.door {
+            SaveDoor::Block(image) => state
+                .agent
+                .images
+                .entry_of(image)
+                .and_then(|entry| entry.save_bytes())
+                .cloned(),
+            SaveDoor::Link(image) => state
+                .agent
+                .images
+                .entry_of_source(image)
+                .and_then(|entry| entry.save_bytes())
+                .cloned(),
+        };
         let Some(original) = original else {
             // Nothing left to write — the form closes instead of inventing bytes (A4).
             state.agent.save_form = None;
