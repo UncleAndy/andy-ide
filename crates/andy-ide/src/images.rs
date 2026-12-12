@@ -20,7 +20,7 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
 use crate::agent::ImageRef;
-use crate::markdown_images::MarkdownImage;
+use crate::markdown_images::{ImageSource, MarkdownImage};
 
 /// The identity of one image's content: SHA-256 over exactly the base64-decoded original file
 /// bytes — never over the base64 text, a MIME, a URI, a filename, pixels or any resized
@@ -469,12 +469,12 @@ pub struct KnownContent {
 impl KnownContent {
     /// Whether this content was already decoded.
     pub fn contains(&self, key: &ContentKey) -> bool {
-        todo!("S19 (A3/A5): the decoded-content registry — the coder's source-read card fills this")
+        self.keys.contains(key)
     }
 
     /// Records one decoded content key. Idempotent.
     pub fn record(&mut self, key: &ContentKey) {
-        todo!("S19 (A3/A5): the decoded-content registry — the coder's source-read card fills this")
+        self.keys.insert(*key);
     }
 }
 
@@ -505,11 +505,157 @@ pub struct SourceJob {
 /// `Data` source never touches a file: its base64 text is length-checked against the implied
 /// [`MAX_ENCODED_BYTES`] before it is decoded at all, then it walks the identical path.
 ///
-/// Placeholder: no reading, hashing or decoding exists here yet. The frozen tests in
-/// `markdown_image_tests.rs` drive it by hand and turn green when the coder's source-read
-/// card fills this.
 pub fn run_source_job(job: SourceJob, home: Option<&Path>, known: &KnownContent) -> DecodeResult {
-    todo!("S17 (A1/A2/A4/A5/A6): the source read — the coder's source-read card fills this")
+    let generation = job.generation;
+    let image = &job.image;
+
+    // What the source claims it is decides what is read at all (S15): a URL is never fetched
+    // and a refused source is never opened, so neither can ever reach a byte here.
+    let (bytes, mime_type) = match &image.source {
+        ImageSource::Data { mime_type, base64 } => {
+            // The payload is capped from its own length, before anything is decoded or
+            // allocated: four base64 characters carry three bytes.
+            let implied = (base64.len() as u64).saturating_mul(3) / 4;
+            if implied > MAX_ENCODED_BYTES as u64 {
+                return keyless_failure(generation, ImageFailure::SizeLimit);
+            }
+            match base64::engine::general_purpose::STANDARD.decode(base64.as_bytes()) {
+                Ok(bytes) => (bytes, mime_type.clone()),
+                Err(_) => return keyless_failure(generation, ImageFailure::InvalidBase64),
+            }
+        }
+        ImageSource::File(path) => {
+            let Some(path) = expand_home(path, home) else {
+                return keyless_failure(generation, ImageFailure::UnreadableFile);
+            };
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                return keyless_failure(generation, ImageFailure::UnreadableFile);
+            };
+            if !metadata.is_file() {
+                return keyless_failure(generation, ImageFailure::UnreadableFile);
+            }
+            if metadata.len() > MAX_ENCODED_BYTES as u64 {
+                return keyless_failure(generation, ImageFailure::SizeLimit);
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                return keyless_failure(generation, ImageFailure::UnreadableFile);
+            };
+            let mime_type = mime_from_path(&path);
+            (bytes, mime_type)
+        }
+        ImageSource::Remote { .. } => {
+            return keyless_failure(generation, ImageFailure::ExternalUrl);
+        }
+        ImageSource::Unsupported { .. } => {
+            return keyless_failure(generation, ImageFailure::UnsupportedSource);
+        }
+    };
+
+    // One key for the content however it arrived: the same file behind a Markdown link and an
+    // image block is one entry, one decode (S19).
+    let content_key = key(&bytes);
+    if known.contains(&content_key) {
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            // The bytes just read stay saveable: the picture can still be written out even
+            // though its decode is the one that already happened (A7).
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Known,
+        };
+    }
+
+    // A format this build cannot decode is named by what the source claims, before the bytes
+    // are inspected at all — and its bytes are kept saveable (A5, A6).
+    if mime_type != "image/png" {
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::UnsupportedFormat {
+                    format: format_name(&mime_type),
+                },
+            },
+        };
+    }
+
+    // The same limits the image-block door enforces, in the same order, before any pixel.
+    if let Some(reason) = png_limit_failure(&bytes) {
+        return DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed { reason },
+        };
+    }
+
+    match image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) {
+        Ok(decoded) => DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Decoded {
+                pixels: decoded.to_rgba8(),
+            },
+        },
+        Err(_) => DecodeResult {
+            generation,
+            key: Some(content_key),
+            original: Some(Arc::from(bytes)),
+            outcome: DecodeOutcome::Failed {
+                reason: ImageFailure::CorruptPng,
+            },
+        },
+    }
+}
+
+/// A failed answer with no bytes to key by: the source itself is the whole of the story.
+fn keyless_failure(generation: SessionGeneration, reason: ImageFailure) -> DecodeResult {
+    DecodeResult {
+        generation,
+        key: None,
+        original: None,
+        outcome: DecodeOutcome::Failed { reason },
+    }
+}
+
+/// The limits a PNG must pass before any pixel is allocated, in [`run_decode_job`]'s order.
+fn png_limit_failure(bytes: &[u8]) -> Option<ImageFailure> {
+    if bytes.len() > MAX_ENCODED_BYTES {
+        return Some(ImageFailure::SizeLimit);
+    }
+    let Some((width, height)) = png_header_dimensions(bytes) else {
+        return Some(ImageFailure::CorruptPng);
+    };
+    if width == 0 || height == 0 {
+        return Some(ImageFailure::InvalidDimensions);
+    }
+    if width > MAX_DECODED_DIM || height > MAX_DECODED_DIM {
+        return Some(ImageFailure::SizeLimit);
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_PIXELS || pixels * 4 > MAX_RGBA_BYTES as u64 {
+        return Some(ImageFailure::SizeLimit);
+    }
+    None
+}
+
+/// The MIME a file claims by its extension, by S1's map: anything else claims nothing and is
+/// tried as PNG.
+fn mime_from_path(path: &Path) -> String {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/png",
+    }
+    .to_owned()
 }
 
 /// Where a `~/…` path stands: the given home, when there is one (S15/S17). A path that does
@@ -517,7 +663,15 @@ pub fn run_source_job(job: SourceJob, home: Option<&Path>, known: &KnownContent)
 /// not this panel's to guess and answers `None`. Pure: the worker passes the home it holds,
 /// and the frozen tests pass their own, so no test ever reads an environment variable.
 pub fn expand_home(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    todo!("S17 (A1/A5): the home expansion — the coder's source-read card fills this")
+    let written = path.to_string_lossy();
+    let Some(rest) = written.strip_prefix('~') else {
+        return Some(path.to_path_buf());
+    };
+    if rest.is_empty() {
+        return home.map(Path::to_path_buf);
+    }
+    let tail = rest.strip_prefix('/')?;
+    home.map(|home| home.join(tail))
 }
 
 /// The images of one session transcript: one cache per transcript, never a process-wide
@@ -540,6 +694,20 @@ pub struct TranscriptImages {
     /// The content key a received base64 text stands under, once its answer landed: a line that
     /// arrives after this is recorded reads the shared entry without asking again.
     by_text: HashMap<Arc<str>, ContentKey>,
+    /// Markdown images whose content resolved to a key: a repaint finds the shared entry
+    /// without any work of its own (S18).
+    source_resolved: HashMap<MarkdownImage, ContentKey>,
+    /// Markdown images that failed with no bytes to key by: they keep a standing to show.
+    source_keyless: HashMap<MarkdownImage, ImageEntry>,
+    /// Markdown images waiting on a read, by the text of the source they name: the same
+    /// source is read once, ever (A3).
+    source_waiting: HashMap<String, Vec<MarkdownImage>>,
+    /// Source reads waiting for the worker side.
+    source_queued: VecDeque<SourceJob>,
+    /// The source reads in flight, in the order they were asked for.
+    source_in_flight: VecDeque<SourceJob>,
+    /// How many source reads this transcript has ever asked for.
+    source_attempts: usize,
     /// Jobs waiting for the worker side.
     queued: VecDeque<DecodeJob>,
     /// The jobs in flight — one per answered job, in the same order, so an answer is filed
@@ -562,6 +730,8 @@ pub struct TranscriptImages {
 struct Worker {
     job_tx: std::sync::mpsc::Sender<DecodeJob>,
     answer_rx: std::sync::mpsc::Receiver<DecodeResult>,
+    source_tx: std::sync::mpsc::Sender<SourceJob>,
+    source_answer_rx: std::sync::mpsc::Receiver<DecodeResult>,
 }
 
 impl Worker {
@@ -575,7 +745,43 @@ impl Worker {
                 }
             }
         });
-        Worker { job_tx, answer_rx }
+        // The Markdown door's reads run off the UI thread too (S17, A2): the home this thread
+        // holds is read once here, so no frame ever resolves a `~` or waits for a disk, and
+        // the registry that answers a second read as known content lives with the thread that
+        // does the reading (S19).
+        let (source_tx, source_rx) = std::sync::mpsc::channel::<SourceJob>();
+        let (source_answer_tx, source_answer_rx) = std::sync::mpsc::channel::<DecodeResult>();
+        std::thread::spawn(move || {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            let mut known = KnownContent::default();
+            while let Ok(job) = source_rx.recv() {
+                let answer = run_source_job(job, home.as_deref(), &known);
+                if let Some(content_key) = answer.key.as_ref() {
+                    known.record(content_key);
+                }
+                if source_answer_tx.send(answer).is_err() {
+                    break;
+                }
+            }
+        });
+        Worker {
+            job_tx,
+            answer_rx,
+            source_tx,
+            source_answer_rx,
+        }
+    }
+}
+
+/// The text a Markdown image's source names, as it is written: what two lines over one source
+/// share, and what a read is deduplicated by (S18). A `Data` source is named by its whole URI,
+/// the way the image-block door names its encoded text.
+fn source_text(source: &ImageSource) -> String {
+    match source {
+        ImageSource::File(path) => path.to_string_lossy().into_owned(),
+        ImageSource::Data { mime_type, base64 } => format!("data:{mime_type};base64,{base64}"),
+        ImageSource::Remote { url } => url.clone(),
+        ImageSource::Unsupported { source } => source.clone(),
     }
 }
 
@@ -600,6 +806,12 @@ impl TranscriptImages {
             keyless: HashMap::new(),
             waiting: HashMap::new(),
             by_text: HashMap::new(),
+            source_resolved: HashMap::new(),
+            source_keyless: HashMap::new(),
+            source_waiting: HashMap::new(),
+            source_queued: VecDeque::new(),
+            source_in_flight: VecDeque::new(),
+            source_attempts: 0,
             queued: VecDeque::new(),
             in_flight: VecDeque::new(),
             pixels: HashMap::new(),
@@ -755,6 +967,23 @@ impl TranscriptImages {
         landed
     }
 
+    /// The same landing for the Markdown door's reads: their answers are taken off the
+    /// worker's second channel and filed (S18). The count is what arrived, for the panel's
+    /// repaint decision.
+    pub fn pump_sources(&mut self) -> usize {
+        let mut answers = Vec::new();
+        if let Some(worker) = &self.worker {
+            while let Ok(result) = worker.source_answer_rx.try_recv() {
+                answers.push(result);
+            }
+        }
+        let landed = answers.len();
+        for result in answers {
+            self.apply_source_result(result);
+        }
+        landed
+    }
+
     /// An entry by its content key.
     // Read by the frozen cache tests; the panel resolves a line through `entry_of` instead.
     #[allow(dead_code)]
@@ -794,6 +1023,11 @@ impl TranscriptImages {
         self.keyless.clear();
         self.waiting.clear();
         self.by_text.clear();
+        self.source_resolved.clear();
+        self.source_keyless.clear();
+        self.source_waiting.clear();
+        self.source_queued.clear();
+        self.source_in_flight.clear();
         self.queued.clear();
         self.in_flight.clear();
         self.pixels.clear();
@@ -841,22 +1075,100 @@ impl TranscriptImages {
     /// here, on the UI thread, with no job in any queue, which is the whole of A4's proof:
     /// there is nothing a worker could fetch with.
     pub fn request_source(&mut self, image: &MarkdownImage, generation: SessionGeneration) {
-        todo!(
-            "S18 (A1/A3/A4): the Markdown door's request — the coder's cache-seam card fills this"
-        )
+        if generation != self.generation {
+            return;
+        }
+        if self.source_resolved.contains_key(image) || self.source_keyless.contains_key(image) {
+            return;
+        }
+        // A source nobody could read without the network is filed here and never dispatched:
+        // no job reaches either queue, so there is nothing a worker could fetch with (A4).
+        let refused = match &image.source {
+            ImageSource::Remote { .. } => Some(ImageFailure::ExternalUrl),
+            ImageSource::Unsupported { .. } => Some(ImageFailure::UnsupportedSource),
+            ImageSource::Data { .. } | ImageSource::File(_) => None,
+        };
+        if let Some(reason) = refused {
+            self.source_keyless.insert(
+                image.clone(),
+                ImageEntry::Failed {
+                    reason,
+                    original: None,
+                },
+            );
+            return;
+        }
+        let text = source_text(&image.source);
+        // A read this text already settled settles the new line too: the file is never read
+        // twice for one source, however many lines name it (A3).
+        if let Some(lines) = self.source_waiting.get(&text).cloned() {
+            if let Some((content_key, entry)) = lines.iter().find_map(|line| {
+                match (
+                    self.source_resolved.get(line).copied(),
+                    self.source_keyless.get(line).cloned(),
+                ) {
+                    (Some(content_key), _) => Some((Some(content_key), None)),
+                    (None, Some(entry)) => Some((None, Some(entry))),
+                    (None, None) => None,
+                }
+            }) {
+                match entry {
+                    Some(entry) => {
+                        self.source_keyless.insert(image.clone(), entry);
+                    }
+                    None => {
+                        if let Some(content_key) = content_key {
+                            self.source_resolved.insert(image.clone(), content_key);
+                        }
+                    }
+                }
+                return;
+            }
+            if lines.contains(image) {
+                return;
+            }
+            // The read for this text is still on its way: join the lines it will settle.
+            self.source_waiting
+                .entry(text)
+                .or_default()
+                .push(image.clone());
+            return;
+        }
+        self.source_waiting
+            .entry(text)
+            .or_default()
+            .push(image.clone());
+        self.source_attempts += 1;
+        let job = SourceJob {
+            image: image.clone(),
+            generation: self.generation,
+        };
+        if let Some(worker) = &self.worker {
+            self.source_in_flight.push_back(job.clone());
+            // A worker that went away leaves the line pending until the next era clears it,
+            // exactly as the image-block door's send does.
+            let _ = worker.source_tx.send(job);
+        } else {
+            self.source_queued.push_back(job);
+        }
     }
 
     /// This Markdown image's standing, without any work of its own: `None` until it has one
     /// (S18).
     pub fn entry_of_source(&self, image: &MarkdownImage) -> Option<&ImageEntry> {
-        todo!("S18 (A5): the Markdown door's standing — the coder's cache-seam card fills this")
+        if let Some(content_key) = self.source_resolved.get(image) {
+            return self.entries.get(content_key);
+        }
+        self.source_keyless.get(image)
     }
 
     /// The next source job for the worker side to run: `None` when there is nothing to do.
     /// The manual-cache seam the frozen tests drive by hand, as they drive [`Self::next_job`]
     /// for the image-block door (S18).
     pub fn next_source_job(&mut self) -> Option<SourceJob> {
-        todo!("S18 (A3): the Markdown door's queue — the coder's cache-seam card fills this")
+        let job = self.source_queued.pop_front()?;
+        self.source_in_flight.push_back(job.clone());
+        Some(job)
     }
 
     /// Files a source job's answer (S18, S19): a result from another era is discarded; a
@@ -864,13 +1176,67 @@ impl TranscriptImages {
     /// anything of its own; a failure without bytes keeps its standing per line, the way
     /// [`Self::apply_result`] keeps the image-block door's.
     pub fn apply_source_result(&mut self, result: DecodeResult) {
-        todo!("S18 (A3/A5): the Markdown door's filing — the coder's cache-seam card fills this")
+        if result.generation != self.generation {
+            return;
+        }
+        // The job this answer belongs to is the one the cache is waiting on, oldest first.
+        let Some(job) = self.source_in_flight.pop_front() else {
+            return;
+        };
+        let text = source_text(&job.image.source);
+        // The registry keeps the text: a line that appears later is settled by this answer
+        // too, without a second read (A3).
+        let lines = self.source_waiting.get(&text).cloned().unwrap_or_default();
+        match result.key {
+            Some(content_key) => {
+                let entry = match result.outcome {
+                    // The work was already done under this key: the standing is the one the
+                    // entry holds, and nothing of this answer's own is filed (S19).
+                    DecodeOutcome::Known => None,
+                    DecodeOutcome::Decoded { pixels } => {
+                        let dimensions = (pixels.width(), pixels.height());
+                        self.pixels.insert(content_key, pixels);
+                        Some(ImageEntry::Ready {
+                            original: result
+                                .original
+                                .clone()
+                                .expect("a decoded answer keeps its original bytes"),
+                            dimensions,
+                            texture: None,
+                        })
+                    }
+                    DecodeOutcome::Failed { reason } => Some(ImageEntry::Failed {
+                        reason,
+                        original: result.original.clone(),
+                    }),
+                };
+                // A key already held by different bytes is surfaced, never shown as the other
+                // image; identical content keeps the existing entry untouched (A2).
+                if let Some(entry) = entry {
+                    let _ = self.insert(content_key, entry);
+                }
+                for line in lines {
+                    self.source_resolved.insert(line, content_key);
+                }
+            }
+            None => {
+                let (reason, original) = match result.outcome {
+                    DecodeOutcome::Failed { reason } => (reason, result.original.clone()),
+                    // Nothing to key by, so nothing is content: only a named failure is filed.
+                    DecodeOutcome::Decoded { .. } | DecodeOutcome::Known => return,
+                };
+                let entry = ImageEntry::Failed { reason, original };
+                for line in lines {
+                    self.source_keyless.insert(line, entry.clone());
+                }
+            }
+        }
     }
 
     /// The content key a Markdown image stands under, when it has one — the save flow reads
     /// it to prefill the target name (A7, S21).
     pub fn content_key_of_source(&self, image: &MarkdownImage) -> Option<ContentKey> {
-        todo!("S18 (A7): the Markdown door's key — the coder's cache-seam card fills this")
+        self.source_resolved.get(image).copied()
     }
 
     /// The pixels of this Markdown image's ready entry, while the texture has not been
@@ -879,16 +1245,20 @@ impl TranscriptImages {
         &self,
         image: &MarkdownImage,
     ) -> Option<(ContentKey, &image::RgbaImage)> {
-        todo!("S18 (A1): the Markdown door's pixels — the coder's cache-seam card fills this")
+        let content_key = self.source_resolved.get(image).copied()?;
+        match self.entries.get(&content_key)? {
+            ImageEntry::Ready { texture: None, .. } => {
+                Some((content_key, self.pixels.get(&content_key)?))
+            }
+            _ => None,
+        }
     }
 
     /// How many source jobs this transcript has ever dispatched: the S5 mirror for the
     /// Markdown door — what the frozen tests count to prove one read per source and no read
     /// at all for a URL (A3, A4).
     pub fn source_attempts(&self) -> usize {
-        todo!(
-            "S18 (A3/A4): the Markdown door's dispatch count — the coder's cache-seam card fills this"
-        )
+        self.source_attempts
     }
 }
 
@@ -968,7 +1338,13 @@ impl SaveFlow {
         content_key: Option<&ContentKey>,
         default_directory: Option<&Path>,
     ) -> Self {
-        todo!("S21 (A7): the Markdown door's save form — the coder's save-seam card fills this")
+        Self {
+            // One form for both doors: with no workspace root the empty path stands for
+            // "none chosen" and the write waits for an explicit directory (S13).
+            directory: default_directory.unwrap_or(Path::new("")).to_path_buf(),
+            filename: suggested_filename_source(image, content_key).unwrap_or_default(),
+            state: SaveFlowState::Editing,
+        }
     }
 
     /// Where the save stands.
@@ -1101,5 +1477,35 @@ pub fn suggested_filename_source(
     image: &MarkdownImage,
     content_key: Option<&ContentKey>,
 ) -> Option<String> {
-    todo!("S21 (A7): the Markdown door's suggestion — the coder's save-seam card fills this")
+    // The alt's own name: usable, the suggestion; not usable, it falls through (S10).
+    if let Some(safe) = sanitize_filename(&image.alt) {
+        return Some(safe);
+    }
+    // A usable leaf of a file source. A `data:` source is not a source — its content is
+    // already the payload, not a file — and yields nothing to prefill with.
+    if let ImageSource::File(path) = &image.source
+        && let Some(safe) = sanitize_filename(&path.to_string_lossy())
+    {
+        return Some(safe);
+    }
+    // The content's own name: twelve hex of the key and the MIME's extension (S1's map).
+    let key = content_key?;
+    let hex: String = key
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let extension = match &image.source {
+        ImageSource::Data { mime_type, .. } => match mime_type.as_str() {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => "bin",
+        },
+        ImageSource::File(_) | ImageSource::Remote { .. } | ImageSource::Unsupported { .. } => {
+            "bin"
+        }
+    };
+    Some(format!("image-{hex}.{extension}"))
 }

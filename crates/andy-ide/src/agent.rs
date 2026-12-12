@@ -122,10 +122,20 @@ pub struct ImageRef {
 /// the agent delivered, never the thumbnail — so the form carries no bytes of its own.
 #[derive(Clone, Debug)]
 pub struct SaveForm {
-    /// The line whose image is being saved.
-    pub image: ImageRef,
+    /// What is being saved: an image block's line, or an answer's Markdown link.
+    pub door: SaveDoor,
     /// The state machine of the save.
     pub flow: crate::images::SaveFlow,
+}
+
+/// The two doors one save form serves: the image block release 0.3.0 built, and the Markdown
+/// link in an answer's words. The form is the same form; only where the bytes come from differs.
+#[derive(Clone, Debug)]
+pub enum SaveDoor {
+    /// An image block's line.
+    Block(ImageRef),
+    /// One image of an answer's Markdown (S21).
+    Link(crate::markdown_images::MarkdownImage),
 }
 
 /// One line of the transcript.
