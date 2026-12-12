@@ -14,6 +14,9 @@ The operator's manual of the conveyor is a separate skill, `multiagent-pipeline`
 - Repository path: `/home/andy/projects/RUST/andy-ide`; the container sees the same path.
 - Freeze zone: every file under `crates/*/tests/**` plus the tests `spec-author` adds in the current cycle. Inline `#[cfg(test)]` blocks stay with `coder`: 59 of 111 `.rs` files carry one, and freezing them literally would hand `spec-author` half the tree.
 - Build and test commands: `nix develop --command cargo test` from the workspace root; `nix develop --command cargo check --workspace --all-targets` for a build-only pass. There is no `cargo` outside the dev shell.
+- Publishing account: `andy`. The `pre-push` hook allows a push only from this account and refuses every
+  other user, agents included; the check is the account, never an environment variable. The owner pushes
+  with a plain `git push`.
 - A cycle starts only on the owner's go-ahead; roles never start one themselves.
 - The board and its cards are the only coordination channel; do not coordinate through chat.
 
