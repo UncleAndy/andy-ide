@@ -40,7 +40,7 @@ use crate::protocol::{
     AgentCommand, ChoiceRequest, Compaction, CompactionPhase, ConfigOption, Model,
     PermissionRequest, SessionInfo, SessionState, Usage, options_of, session_state, sessions_of,
 };
-use crate::session::{ANSWER, AgentSpec, Event, HELLO, PermissionPolicy};
+use crate::session::{ANSWER, AgentSpec, Event, HELLO, ImagePayload, PermissionPolicy};
 use crate::wire::Wire;
 
 /// An agent started for one session, with the transport the SDK drives.
@@ -1647,7 +1647,12 @@ fn word_of(reason: &StopReason) -> String {
 /// carrying all of them.
 fn event_of(update: &SessionUpdate, settings: &Arc<Mutex<SessionState>>) -> Option<Event> {
     match update {
-        SessionUpdate::AgentMessageChunk(chunk) => text_of(&chunk.content).map(Event::Text),
+        SessionUpdate::AgentMessageChunk(chunk) => text_of(&chunk.content)
+            .map(Event::Text)
+            // Spec skeleton (task `t_c79217ee`, card C1): an image block answers as an image
+            // event. `image_of` is a placeholder that yields nothing until C1 writes it, so
+            // the panel sees today's behaviour today.
+            .or_else(|| image_of(&chunk.content).map(Event::Image)),
         SessionUpdate::AgentThoughtChunk(chunk) => text_of(&chunk.content).map(Event::Thinking),
         SessionUpdate::UserMessageChunk(chunk) => text_of(&chunk.content).map(Event::You),
         SessionUpdate::Plan(plan) => Some(Event::Plan(
@@ -1742,6 +1747,28 @@ fn text_of(content: &ContentBlock) -> Option<String> {
     }
 }
 
+/// The image of an image chunk, exactly as it arrived (ARCH D5): the base64 text, the MIME, the
+/// URI and any explicit filename are carried verbatim, and nothing is decoded here — the wire
+/// is not held for image-sized work, and the panel that wants pixels owns that work.
+///
+/// `None` for anything that is not an image block: this is the image half of what [`text_of`]
+/// is the text half of, and a chunk answers with one or the other.
+fn image_of(content: &ContentBlock) -> Option<ImagePayload> {
+    match content {
+        ContentBlock::Image(image) => Some(ImagePayload {
+            encoded_data: Arc::from(image.data.as_str()),
+            mime_type: image.mime_type.clone(),
+            source_uri: image.uri.clone(),
+            // ACP's image block carries no filename field, and `_meta` is not ours to
+            // guess from: the explicit-name slot stays empty, and the panel derives its
+            // suggestion from the source instead (ARCH: a name is not invented out of
+            // arbitrary `_meta`).
+            agent_filename: None,
+        }),
+        _ => None,
+    }
+}
+
 /// A tool call's standing, in the words the panel already uses.
 fn status_of(status: &ToolCallStatus) -> String {
     match status {
@@ -1831,5 +1858,63 @@ mod tests {
                 .mcp_servers
                 .is_empty()
         );
+    }
+}
+
+/// The chat-image extraction, frozen by the spec-author of the chat-images cycle (task
+/// `t_c79217ee`): no one edits this module; the contract it pins is in `SPEC-NOTES.md`.
+#[cfg(test)]
+mod image_spec_tests {
+    use agent_client_protocol::schema::v1::{ContentChunk, ImageContent};
+
+    use super::*;
+
+    /// T15 (A5/A6 groundwork, card C1): an image chunk answers as one image event carrying
+    /// the received base64 text, the supplied MIME and the source URI verbatim — no invented
+    /// filename — and the text of the same message still answers as text, so a message of
+    /// both kinds shows both, in the order they arrived.
+    #[test]
+    fn an_image_chunk_answers_as_one_image_event() {
+        let settings = Arc::new(Mutex::new(SessionState::default()));
+
+        let image_chunk = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Image(
+            ImageContent::new("aGVsbG8=", "image/png")
+                .uri("https://example.test/pictures/sunset.png".to_owned()),
+        )));
+        let event = event_of(&image_chunk, &settings)
+            .expect("an image chunk the panel can show answers as an event");
+        let Event::Image(payload) = event else {
+            panic!("the image chunk answered as {event:?}, not an image event");
+        };
+        assert_eq!(
+            payload.encoded_data.as_ref(),
+            "aGVsbG8=",
+            "the received base64 text is not carried verbatim"
+        );
+        assert_eq!(
+            payload.mime_type, "image/png",
+            "the supplied MIME is not carried verbatim"
+        );
+        assert_eq!(
+            payload.source_uri.as_deref(),
+            Some("https://example.test/pictures/sunset.png"),
+            "the supplied URI is not carried verbatim"
+        );
+        assert_eq!(
+            payload.agent_filename, None,
+            "a filename was invented where the protocol carries none"
+        );
+
+        // The text of the same message still answers as text: both kinds of chunk answer as
+        // themselves, in the order they arrived.
+        let text_chunk = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+            TextContent::new("here is the plot"),
+        )));
+        let event =
+            event_of(&text_chunk, &settings).expect("a text chunk still answers as an event");
+        let Event::Text(text) = event else {
+            panic!("the text chunk answered as {event:?}, not a text event");
+        };
+        assert_eq!(text, "here is the plot", "the text is not carried verbatim");
     }
 }

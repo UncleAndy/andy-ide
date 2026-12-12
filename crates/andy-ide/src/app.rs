@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering;
 use egui::{Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, DockState, Node, NodePath, Split, TabInsert, TabPath};
 
+use crate::agent::Line;
+use crate::images::HEIGHT_CAP;
 use crate::state::{AppState, DEFAULT_FONT_SIZE, MAX_ZOOM, MIN_ZOOM, display_name};
 use crate::ui::{Place, Tab, Viewer};
 
@@ -23,6 +25,9 @@ static PROBE_GAPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 pub struct App {
     pub(crate) state: AppState,
     pub(crate) dock: DockState<Tab>,
+    /// How many lines of the conversation the window last saw. A line that arrived after
+    /// that is what brings the agent panel to the front of its own leaf.
+    last_transcript_len: usize,
     zoom_applied: bool,
     /// Frames drawn so far; the dock has no real rectangles before the first one.
     frames: u32,
@@ -83,6 +88,7 @@ impl App {
         let mut app = Self {
             state,
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -339,6 +345,26 @@ impl App {
             mcp.publish(&self.state.terminal);
         }
 
+        // A line that arrived in the conversation brings the panel to the front of its
+        // own leaf — the agent spoke and the person is meant to see what it said. The
+        // keyboard, the focus and the layout are not moved: the panel comes forward in
+        // the leaf it already stands in, nothing else. A leaf the person put another
+        // tab in front of keeps that choice until the conversation grows again.
+        let lines = self.state.agent.transcript.len();
+        if lines > self.last_transcript_len
+            && lines > 0
+            && let Some(path) = self.dock.find_tab(&Tab::Agent)
+        {
+            let leaf_active = self
+                .dock
+                .leaf(path.node_path())
+                .is_ok_and(|leaf| leaf.active == path.tab);
+            if !leaf_active {
+                let _ = self.dock.set_active_tab(path);
+            }
+        }
+        self.last_transcript_len = lines;
+
         // The menu band is a step darker than the panels under it, the way a window's own menu
         // strip stands off its client area.
         let menu_frame = egui::Frame::side_top_panel(ui.style())
@@ -421,6 +447,10 @@ impl App {
                 .style(style)
                 .show_inside(ui, &mut viewer);
         });
+
+        // A picture the agent sent is meant to be seen, and clicked (A3): the panel it stands in
+        // is given the room a capped thumbnail needs.
+        make_room_for_a_picture(&mut self.dock, &self.state);
 
         // Coming to the terminal is coming to the keyboard: a tab that has just come to
         // the front takes the keys without being clicked first. Leaving it gives them back
@@ -1152,6 +1182,68 @@ pub(crate) fn bring_to_front(dock: &mut DockState<Tab>, tab: Tab) {
     }
 }
 
+/// How much of the scroller a picture is given beyond the picture itself: the words that name
+/// the source, and the gap above them.
+const PICTURE_MARGIN: f32 = 24.0;
+
+/// Gives the conversation the room a picture needs.
+///
+/// A thumbnail is drawn at most `HEIGHT_CAP` tall, and a panel shorter than that shows it cut
+/// down to the strip the scroller was handed: part of the picture is off screen, and the part
+/// where a pointer lands — the middle, where A3 says a click starts a save — is the part that is
+/// clipped. So while the newest thing in the conversation is a picture, the leaf it stands in is
+/// given the height that picture needs on top of the room the panel already spends on its own
+/// chrome, by moving the split the leaf is a child of. Nothing else moves: a conversation that
+/// is not about a picture leaves the layout where the person put it, and a picture that already
+/// has the room moves nothing at all.
+pub(crate) fn make_room_for_a_picture(dock: &mut DockState<Tab>, state: &AppState) {
+    let shown = state.agent.transcript_extent.1.y;
+    if shown <= 0.0 {
+        // The panel has not been drawn yet: the chrome it spends is not known, and the frame
+        // that draws it comes before the one that moves anything.
+        return;
+    }
+    let Some(Line::Image(_)) = state.agent.transcript.last() else {
+        return;
+    };
+    let Some(path) = dock.find_tab(&Tab::Agent) else {
+        return;
+    };
+    let node_path = path.node_path();
+    let Ok(leaf) = dock.leaf(node_path) else {
+        return;
+    };
+    let (leaf_rect, in_front) = (leaf.rect, leaf.active == path.tab);
+    let room_for_a_picture = HEIGHT_CAP + PICTURE_MARGIN;
+    if !in_front || shown >= room_for_a_picture - 1.0 {
+        return;
+    }
+    // What the leaf spends on its own chrome — tab bar, header, foot — against what it gave the
+    // conversation: the two add up to the leaf, so the picture's room is that chrome plus the
+    // height the picture needs. It is an absolute target: the same leaf height comes out of it
+    // whatever the frame, so the layout settles instead of chasing itself.
+    let chrome = leaf_rect.height() - shown;
+    let needed = chrome + room_for_a_picture;
+    let Some(parent) = node_path.node.parent() else {
+        return;
+    };
+    let Node::Vertical(split) = &mut dock[NodePath::new(node_path.surface, parent)] else {
+        return;
+    };
+    if split.rect.height() <= 0.0 {
+        return;
+    }
+    // The fraction is the share the second child gets, so which child the leaf is decides the
+    // side: told by which edge the leaf shares with the split, never by where its middle falls,
+    // because a leaf that is nearly the whole split has its middle on both sides of that.
+    let first = (leaf_rect.top() - split.rect.top()).abs() < 0.5;
+    let room = (needed / split.rect.height()).clamp(0.05, 0.85);
+    let fraction = if first { room } else { 1.0 - room };
+    if (fraction - split.fraction).abs() > 0.001 {
+        split.fraction = fraction;
+    }
+}
+
 /// Every panel the window has, on or off.
 ///
 /// The list is built from the panels this build knows rather than written out by hand, so a panel
@@ -1363,6 +1455,7 @@ mod tests {
         App {
             state: AppState::with_config_dir(config.to_path_buf(), Some(dir.to_path_buf()), None),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1518,6 +1611,7 @@ mod tests {
         let mut app = App {
             state: AppState::with_config_dir(config.path().to_path_buf(), None, None),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1568,6 +1662,7 @@ mod typing_tests {
                 None,
             ),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1685,6 +1780,7 @@ mod layout_tests {
                 None,
             ),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1762,6 +1858,7 @@ mod click_tests {
                 None,
             ),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,
@@ -1807,6 +1904,7 @@ mod layout_persistence_tests {
                 None,
             ),
             dock: default_layout(),
+            last_transcript_len: 0,
             zoom_applied: false,
             frames: 0,
             layout_serialized_at: 0.0,

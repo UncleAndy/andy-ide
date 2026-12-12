@@ -4,7 +4,11 @@ use std::time::Duration;
 
 use egui::Ui;
 
-use crate::agent::Line;
+use crate::agent::{ImageRef, Line, SaveForm};
+use crate::images::{
+    HEIGHT_CAP, ImageEntry, ImageFailure, SaveError, SaveFlow, SaveFlowState, fit_image,
+    format_name,
+};
 use crate::state::AppState;
 use ide_agents::{AgentCommand, Model};
 
@@ -159,6 +163,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     // frame that saw the card take a different room asks for the next one (see the foot below).
     question(ui, state);
     choice(ui, state);
+    save_form(ui, state);
     // The field, the facts and the button are one foot, drawn together by `input`: the height
     // of the foot is the height of the field and one row, and nothing else may change it.
     // The foot is measured, not counted: what it took is what the conversation has to leave next
@@ -183,7 +188,9 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
         // left on screen as a gap under the last row, and the parts added twice push the foot past
         // the panel's edge.
         let card = state.agent.card_rect.map_or(0.0, |rect| rect.height());
-        let below = (card + separator + state.agent.foot + ui.spacing().item_spacing.y).max(24.0);
+        let form = state.agent.save_form_rect.map_or(0.0, |rect| rect.height());
+        let below =
+            (card + form + separator + state.agent.foot + ui.spacing().item_spacing.y).max(24.0);
         // Told to leave a room of one size and taking another: the conversation is drawn again in the
         // same frame with the new room, because nothing else would ever repaint for it. Once the room
         // it was given is the room it took, no further frame is asked for.
@@ -1453,7 +1460,6 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
     if height > 0.0 {
         // Read only by the checks (`AgentState::transcript_extent`): a bar a few words wide is
         // easier to measure than to see.
-        #[cfg_attr(not(test), allow(unused_variables))]
         let shown = egui::ScrollArea::both()
             .id_salt("agent-transcript")
             .stick_to_bottom(true)
@@ -1524,6 +1530,9 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                     );
                                 });
                             }
+                            Line::Image(image) => {
+                                draw_image_line(ui, state, image, wrap);
+                            }
                             Line::Thinking(thought) => {
                                 // The id is the block's place in the conversation, not the length
                                 // of what was thought: a restored conversation holds thoughts of
@@ -1562,12 +1571,294 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                     // words out again the same way. A `Response::rect` is always in window space,
                 }
             });
-        // What the conversation came out at, for the check about the wrap: nothing in the panel
-        // reads it, and a bar a few words wide is the one thing the eye is worse at than a figure.
-        #[cfg(test)]
-        {
-            state.agent.transcript_extent = (shown.content_size, shown.inner_rect.size());
+        // What the conversation came out at: the window reads it to give a picture the room it
+        // needs, and the check about the wrap reads it because a bar a few words wide is the one
+        // thing the eye is worse at than a figure.
+        state.agent.transcript_extent = (shown.content_size, shown.inner_rect.size());
+    }
+}
+
+/// The source an image line names on screen: the agent's own name, then the leaf of the
+/// source URI, then the MIME the format arrived with. The source is always shown — never
+/// fetched, never guessed — wherever the image stands (A5).
+fn source_of(image: &ImageRef) -> String {
+    if let Some(name) = image.agent_filename.as_deref()
+        && !name.trim().is_empty()
+    {
+        return name.to_owned();
+    }
+    if let Some(uri) = image.source_uri.as_deref()
+        && !uri.starts_with("data:")
+        && let Some(leaf) = uri.rsplit('/').next().filter(|leaf| !leaf.is_empty())
+    {
+        return leaf.to_owned();
+    }
+    format_name(&image.mime_type)
+}
+
+/// The accessibility label the thumbnail carries: the source is the only thing a person has to
+/// know to tell one image from another at a glance.
+fn label_of(image: &ImageRef) -> String {
+    format!("image {}", source_of(image))
+}
+
+/// The words a failure placeholder names: never a panic, never a silent nothing — the reason
+/// the cache kept, said in the placeholder's own words (A5, A6).
+fn failure_message(reason: &ImageFailure) -> String {
+    match reason {
+        ImageFailure::MissingFile => "Missing file".to_owned(),
+        ImageFailure::InvalidBase64 => {
+            "Not a valid base64: the payload cannot be decoded".to_owned()
         }
+        ImageFailure::CorruptPng => "The PNG is corrupt".to_owned(),
+        ImageFailure::InvalidDimensions => "The image carries no usable dimensions".to_owned(),
+        ImageFailure::SizeLimit => "The image is too large for this build".to_owned(),
+        ImageFailure::UnsupportedFormat { format } => {
+            format!("Cannot decode {format} in this build")
+        }
+    }
+}
+
+/// The words a save error names in the form (A4): shown, never a panic.
+fn error_text(error: &SaveError) -> String {
+    match error {
+        SaveError::TargetExists => "The file already exists".to_owned(),
+        SaveError::MissingDirectory => "That directory is not on this machine".to_owned(),
+        SaveError::PermissionDenied => "That directory is not writable".to_owned(),
+        SaveError::PublishFailed(reason) => format!("The file could not be written: {reason}"),
+    }
+}
+
+/// Uploads the ready entry's pixels to a texture, once. The cache holds the raw pixels only
+/// between the answer and this upload; the texture is the UI thread's own artifact and never
+/// part of the entry (S13).
+fn upload_texture(
+    ui: &mut Ui,
+    state: &mut AppState,
+    image: &ImageRef,
+) -> Option<egui::TextureHandle> {
+    let (content_key, pixels) = state.agent.images.texture_pixels(image)?;
+    let size = [pixels.width() as usize, pixels.height() as usize];
+    let rgba = pixels.as_raw();
+    let image_data = egui::ColorImage::from_rgba_unmultiplied(size, rgba);
+    let name = format!(
+        "image-{}",
+        content_key
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let handle = ui
+        .ctx()
+        .load_texture(name, image_data, egui::TextureOptions::default());
+    state.agent.images.set_texture(content_key, handle.clone());
+    state.agent.images.clear_pixels(&content_key);
+    Some(handle)
+}
+
+/// Opens the save form for one line's image: directory prefilled with the workspace root, name
+/// prefilled with the suggestion, bytes still the agent's (A3).
+fn open_save_form(state: &mut AppState, image: &ImageRef) {
+    let content_key = state.agent.images.content_key_of(image);
+    let directory = state
+        .project
+        .as_ref()
+        .map(|project| project.root().to_path_buf());
+    state.agent.save_form = Some(SaveForm {
+        image: image.clone(),
+        flow: SaveFlow::open(image, content_key.as_ref(), directory.as_deref()),
+    });
+}
+
+fn draw_image_line(ui: &mut Ui, state: &mut AppState, image: &ImageRef, wrap: f32) {
+    let images = &mut state.agent.images;
+    images.pump();
+    images.request_image(image, images.generation());
+    let entry = images.entry_of(image).cloned();
+    match entry {
+        Some(ImageEntry::Ready { dimensions, .. }) => {
+            // The texture is uploaded on the frame the entry is first ready; thereafter the
+            // entry holds it and this line only draws.
+            let needs_upload = state
+                .agent
+                .images
+                .entry_of(image)
+                .map(|e| matches!(e, ImageEntry::Ready { texture: None, .. }))
+                == Some(true);
+            if needs_upload {
+                let _ = upload_texture(ui, state, image);
+            }
+            let handle = state
+                .agent
+                .images
+                .entry_of(image)
+                .and_then(|entry| match entry {
+                    ImageEntry::Ready {
+                        texture: Some(handle),
+                        ..
+                    } => Some(handle.clone()),
+                    _ => None,
+                });
+            let Some(handle) = handle else {
+                // The entry is decoded but the texture could not be made: keep the source
+                // visible, never a silent nothing (A5).
+                let _ = ui.add(egui::Label::new(
+                    egui::RichText::new(source_of(image)).weak(),
+                ));
+                return;
+            };
+            let Some((fit_width, fit_height)) = fit_image(dimensions, wrap, HEIGHT_CAP).ok() else {
+                let _ = ui.add(egui::Label::new(
+                    egui::RichText::new(source_of(image)).weak(),
+                ));
+                return;
+            };
+            let response = ui.add(
+                egui::Image::from_texture(&handle)
+                    .fit_to_exact_size(egui::vec2(fit_width.max(1.0), fit_height.max(1.0)))
+                    .maintain_aspect_ratio(false)
+                    .sense(egui::Sense::click())
+                    .alt_text(label_of(image)),
+            );
+            if response.clicked() {
+                open_save_form(state, image);
+            }
+            ui.add_space(2.0);
+        }
+        Some(ImageEntry::Failed { reason, .. }) => {
+            let message = failure_message(&reason);
+            let _ = ui.add(egui::Label::new(
+                egui::RichText::new(message).color(egui::Color32::from_rgb(224, 122, 122)),
+            ));
+            let _ = ui.add(egui::Label::new(
+                egui::RichText::new(source_of(image)).weak(),
+            ));
+            // The bytes are still the agent's file: a save is offered exactly when some exist (A5).
+            let saveable = state
+                .agent
+                .images
+                .entry_of(image)
+                .and_then(|entry| entry.save_bytes())
+                .is_some();
+            if saveable && ui.button("Save image").clicked() {
+                open_save_form(state, image);
+            }
+            ui.add_space(2.0);
+        }
+        _ => {
+            // Alone: no answer yet, so the placeholder names the wait and keeps the source.
+            let _ = ui.add(egui::Label::new(
+                egui::RichText::new("Loading image…").weak(),
+            ));
+            let _ = ui.add(egui::Label::new(
+                egui::RichText::new(source_of(image)).weak(),
+            ));
+            ui.add_space(2.0);
+        }
+    }
+}
+
+/// The in-panel save form: the directory and the name on screen before any write, Cancel
+/// only before the commit point, every error shown rather than a panic (A3, A4).
+fn save_form(ui: &mut Ui, state: &mut AppState) {
+    let Some(mut form) = state.agent.save_form.take() else {
+        state.agent.save_form_rect = None;
+        return;
+    };
+    let mut cancel = false;
+    let mut close = false;
+    let mut save = false;
+
+    let drawn = ui
+        .scope(|ui| {
+            egui::Frame::new()
+                .fill(ui.visuals().extreme_bg_color)
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(84, 96, 128)))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong("Save image");
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(format!(
+                            "Directory: {}",
+                            form.flow.directory.to_string_lossy()
+                        ))
+                        .weak(),
+                    ));
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut form.flow.filename);
+                    });
+                    match form.flow.state() {
+                        SaveFlowState::Failed(error) => {
+                            let _ = ui.add(egui::Label::new(
+                                egui::RichText::new(error_text(error))
+                                    .color(egui::Color32::from_rgb(224, 122, 122)),
+                            ));
+                        }
+                        SaveFlowState::Done => {
+                            let _ = ui.add(egui::Label::new(
+                                egui::RichText::new("Saved")
+                                    .color(egui::Color32::from_rgb(122, 198, 130)),
+                            ));
+                        }
+                        SaveFlowState::Saving => {
+                            let _ =
+                                ui.add(egui::Label::new(egui::RichText::new("Writing…").weak()));
+                        }
+                        _ => {}
+                    }
+                    ui.horizontal(|ui| {
+                        let can_save = matches!(
+                            form.flow.state(),
+                            SaveFlowState::Editing | SaveFlowState::Failed(_)
+                        );
+                        if can_save && ui.button("Save").clicked() {
+                            save = true;
+                        }
+                        match form.flow.state() {
+                            SaveFlowState::Editing if ui.button("Cancel").clicked() => {
+                                cancel = true;
+                            }
+                            SaveFlowState::Done | SaveFlowState::Failed(_)
+                                if ui.button("Close").clicked() =>
+                            {
+                                close = true;
+                            }
+                            _ => {}
+                        }
+                    });
+                })
+                .response
+        })
+        .inner;
+    state.agent.save_form_rect = Some(drawn.rect);
+
+    if cancel {
+        form.flow.cancel();
+        close = true;
+    }
+    if save {
+        let original = state
+            .agent
+            .images
+            .entry_of(&form.image)
+            .and_then(|entry| entry.save_bytes())
+            .cloned();
+        let Some(original) = original else {
+            // Nothing left to write — the form closes instead of inventing bytes (A4).
+            state.agent.save_form = None;
+            state.agent.save_form_rect = None;
+            return;
+        };
+        form.flow.commit(original);
+    }
+    if close {
+        state.agent.save_form = None;
+        state.agent.save_form_rect = None;
+    } else {
+        state.agent.save_form = Some(form);
     }
 }
 

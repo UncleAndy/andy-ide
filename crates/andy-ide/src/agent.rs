@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::images::TranscriptImages;
 use ide_agents::{
     AgentCommand, ChoiceRequest, Compaction, CompactionPhase, ConfigOption, Event as AgentEvent,
     Mode, Model, PermissionPolicy, PermissionRequest, REASONING, Registry, Session, SessionInfo,
@@ -97,6 +98,36 @@ pub fn listed_name(name: &str) -> &str {
 /// The words of a line, whichever kind of line it is.
 impl Line {}
 
+/// An image the agent returned, as one line of the conversation (ARCH interfaces).
+///
+/// Only words and metadata — no texture, no float, no decoded pixel — so [`Line`] keeps the
+/// derives it has (`Clone, PartialEq, Eq, Debug`), and comparing or keeping a line never holds
+/// anything the renderer owns. The bytes stay the base64 text exactly as received; decoding is
+/// the cache's business, off the UI thread.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ImageRef {
+    /// The received base64 text, exactly as it came over the wire.
+    pub encoded_data: Arc<str>,
+    /// The supplied MIME type, exactly as it came.
+    pub mime_type: String,
+    /// The supplied URI, when there was one: shown as the image's source, never fetched.
+    pub source_uri: Option<String>,
+    /// An explicit filename a documented adapter supplied; `None` unless one really did (ARCH:
+    /// a name is not invented out of arbitrary `_meta`).
+    pub agent_filename: Option<String>,
+}
+
+/// The in-panel save form, while one is open: what the form is prefilled with and what it
+/// commits (ARCH D7). The bytes a save writes come from the line's own entry — exactly what
+/// the agent delivered, never the thumbnail — so the form carries no bytes of its own.
+#[derive(Clone, Debug)]
+pub struct SaveForm {
+    /// The line whose image is being saved.
+    pub image: ImageRef,
+    /// The state machine of the save.
+    pub flow: crate::images::SaveFlow,
+}
+
 /// One line of the transcript.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Line {
@@ -114,6 +145,9 @@ pub enum Line {
     },
     /// What the agent said, or is saying.
     Agent(String),
+    /// An image the agent returned: one thumbnail in the conversation's order, sized to the
+    /// panel, clickable to save the original bytes.
+    Image(ImageRef),
     /// What the agent was working out on the way: folded away in the panel.
     Thinking(String),
     /// A tool the agent ran, as it described it.
@@ -370,6 +404,15 @@ pub struct AgentState {
     pub chosen: Option<String>,
     /// What has been said so far.
     pub transcript: Vec<Line>,
+    /// The images of those lines: one cache per transcript, decoded once by content and dropped
+    /// with the conversation (ARCH D4). The panel constructs it with
+    /// [`crate::images::TranscriptImages::new`]; a host that pumps its own worker installs
+    /// [`crate::images::TranscriptImages::manual`].
+    pub images: TranscriptImages,
+    /// The in-panel save form, while one is open.
+    pub save_form: Option<SaveForm>,
+    /// Where the save form was drawn, for the conversation to leave room for.
+    pub save_form_rect: Option<egui::Rect>,
     /// What is being typed.
     pub input: String,
     /// What was typed while the agent was still answering, to send when the turn ends.
@@ -506,8 +549,7 @@ pub struct AgentState {
     /// launch opens on the project's own list.
     pub all_sessions: bool,
     /// What the conversation's scroll area held last frame: its content, and the window it was
-    /// shown in. Kept for the checks only — a bar a few words wide is what it measures.
-    #[cfg(test)]
+    /// shown in. The window reads the second one to give a picture the room it needs.
     pub transcript_extent: (egui::Vec2, egui::Vec2),
     /// Where the status line was drawn when it did not fit the header's row: the check that asks
     /// whether a long one stays inside the panel reads it.
@@ -616,6 +658,9 @@ impl Default for AgentState {
             mcp: None,
             chosen: None,
             transcript: Vec::new(),
+            images: TranscriptImages::new(),
+            save_form: None,
+            save_form_rect: None,
             input: String::new(),
             queued: None,
             compaction: None,
@@ -666,7 +711,6 @@ impl Default for AgentState {
             sessions_button: None,
             sessions_loading: false,
             all_sessions: false,
-            #[cfg(test)]
             transcript_extent: (egui::Vec2::ZERO, egui::Vec2::ZERO),
             #[cfg(test)]
             status_line_rect: None,
@@ -728,6 +772,9 @@ impl AgentState {
         self.stop();
         self.chosen = None;
         self.transcript.clear();
+        self.images.clear();
+        self.save_form = None;
+        self.save_form_rect = None;
         self.asking = None;
         self.choice = None;
         self.picked.clear();
@@ -1607,6 +1654,9 @@ impl AgentState {
     /// conversation rather than a new one.
     pub fn clear_panel(&mut self) {
         self.transcript.clear();
+        self.images.clear();
+        self.save_form = None;
+        self.save_form_rect = None;
         self.agent_line_open = false;
         self.models.clear();
         self.current_model = None;
@@ -1985,6 +2035,21 @@ impl AgentState {
                         self.transcript.push(Line::Agent(text));
                         self.agent_line_open = true;
                     }
+                }
+                // An image the agent returned becomes one image line of the transcript, in the
+                // order it arrived, its metadata carried verbatim: nothing is decoded here,
+                // the bytes stay the base64 text and the panel does the work of showing them.
+                AgentEvent::Image(image) => {
+                    self.heard_the_agent();
+                    let line = Line::Image(ImageRef {
+                        encoded_data: image.encoded_data,
+                        mime_type: image.mime_type,
+                        source_uri: image.source_uri,
+                        agent_filename: image.agent_filename,
+                    });
+                    self.transcript.push(line);
+                    // An image is not the continuation of an answer being written.
+                    self.agent_line_open = false;
                 }
                 AgentEvent::You(text) => {
                     // The person's own words, replayed with a restored session: a block like
