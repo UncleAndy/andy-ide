@@ -65,6 +65,19 @@ glibc of everybody who downloads it.
 The arm runners (`ubuntu-24.04-arm`) are free for public repositories. On a private one that job fails
 and the rest of the release still lands.
 
+## When a runner disappears
+
+A retired runner label does not fail like code does: the job never starts, it is reported as cancelled, and
+`publish` — which waits on every platform through `needs` — is skipped with it. That is what a release named
+0.3.0 hit: `macos-14` is no longer offered, the macOS job was cancelled in one second, and four finished
+platforms were thrown away.
+
+The workflow now treats macOS as optional (`continue-on-error: true`) and `publish` runs when the version and
+the three essential platforms are green. If the macOS archive is missing, the release body says so on its own
+line, because a page that silently lacks a platform is worse than one that admits it. Runner labels follow
+GitHub's current list — `macos-26` is the Apple-silicon label as of this writing, `macos-26-intel` the Intel
+one — and a label that has been retired fails exactly this way.
+
 ## Draft or published
 
 A tag push publishes at once. `Actions` → `release` → `Run workflow` builds the same thing from `main`

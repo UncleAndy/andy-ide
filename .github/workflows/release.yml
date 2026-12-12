@@ -201,7 +201,13 @@ jobs:
     needs: [version, test]
     # An Apple-silicon runner builds both architectures: the second one through its own SDK, which is
     # what a cross-build for `x86_64-apple-darwin` needs.
-    runs-on: macos-14
+    #
+    # One unavailable runner must not cancel the whole release: on 0.3.0 the macos job never started
+    # ("The configuration 'macos-14-arm64-us-default' is not supported"), publish was skipped by `needs`,
+    # and four finished platforms were thrown away. `macos-26` is the current label; the line below keeps a
+    # future runner outage to a missing macOS archive instead of a missing release.
+    runs-on: macos-26
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -256,6 +262,9 @@ jobs:
   # The release itself: every artifact of every job, one set of checksums, one page with notes.
   publish:
     needs: [version, linux, appimage, windows, macos]
+    # Runs when the version and the three essential platforms are green, whatever macOS did. `always()` alone
+    # would publish a release with no version and no tag when `version` itself failed.
+    if: always() && !cancelled() && needs.version.result == 'success' && needs.linux.result == 'success' && needs.appimage.result == 'success' && needs.windows.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -280,6 +289,10 @@ jobs:
             cp "docs/release-notes/$version.md" notes.md
           else
             printf '# andy-ide %s\n' "$version" > notes.md
+          fi
+          # A page that silently lacks a platform is worse than one that says so.
+          if ! find artifacts -name '*universal.app.zip' | grep -q .; then
+            printf '\n> macOS: this build has no macOS archive, the macOS job did not produce one. The other platforms are complete.\n' >> notes.md
           fi
       - name: create the release
         shell: bash
