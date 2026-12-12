@@ -34,3 +34,9 @@ rustc-ice-*.txt
 /dist
 /tmp
 .worktrees/
+
+# Conveyor bookkeeping: card bodies stay out of history, the contract files stay in.
+.kanban/*
+!.kanban/.gitkeep
+!.kanban/BASELINE.md
+.targets/
