@@ -1186,6 +1186,29 @@ pub(crate) fn bring_to_front(dock: &mut DockState<Tab>, tab: Tab) {
 /// the source, and the gap above them.
 const PICTURE_MARGIN: f32 = 24.0;
 
+/// Whether the newest thing in the conversation is a picture, through either door.
+///
+/// An image block is a line of its own ([`Line::Image`]); a Markdown picture stands at the tail
+/// of an answer's words ([`Line::Agent`]) and is drawn there, so it is the newest thing too —
+/// and the room this rule gives is the room its clickable middle needs, whichever door it came
+/// through. A picture in the middle of an answer has words under it that still want the screen,
+/// and words after it that hold nothing but whitespace are words no person sees, so neither
+/// takes the picture's place.
+fn newest_thing_is_a_picture(transcript: &[Line]) -> bool {
+    use crate::markdown_images::{Segment, split_answer};
+    match transcript.last() {
+        Some(Line::Image(_)) => true,
+        // An answer that asks for no image is not cut into segments at all, so the plain-text
+        // answers this rule must leave alone cost it nothing.
+        Some(Line::Agent(answer)) if answer.contains("![") => split_answer(answer)
+            .iter()
+            .rev()
+            .find(|segment| !matches!(segment, Segment::Text(words) if words.trim().is_empty()))
+            .is_some_and(|segment| matches!(segment, Segment::Image(_))),
+        _ => false,
+    }
+}
+
 /// Gives the conversation the room a picture needs.
 ///
 /// A thumbnail is drawn at most `HEIGHT_CAP` tall, and a panel shorter than that shows it cut
@@ -1203,9 +1226,10 @@ pub(crate) fn make_room_for_a_picture(dock: &mut DockState<Tab>, state: &AppStat
         // that draws it comes before the one that moves anything.
         return;
     }
-    let Some(Line::Image(_)) = state.agent.transcript.last() else {
+    let newest_is_a_picture = newest_thing_is_a_picture(&state.agent.transcript);
+    if !newest_is_a_picture {
         return;
-    };
+    }
     let Some(path) = dock.find_tab(&Tab::Agent) else {
         return;
     };
