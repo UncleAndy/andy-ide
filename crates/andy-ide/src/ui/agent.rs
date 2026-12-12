@@ -1616,6 +1616,12 @@ fn failure_message(reason: &ImageFailure) -> String {
         ImageFailure::UnsupportedFormat { format } => {
             format!("Cannot decode {format} in this build")
         }
+        // (task t_0aaee2f7, S20) The Markdown door's three reasons. Placeholder arms, required
+        // to compile: no image block ever answers them, so no existing line of behaviour
+        // reaches one. The coder's drawing card fills them with S20's words.
+        ImageFailure::UnreadableFile => todo!("S20 (A5): the unreadable-source placeholder"),
+        ImageFailure::ExternalUrl => todo!("S20 (A4): the never-loaded-URL placeholder"),
+        ImageFailure::UnsupportedSource => todo!("S20 (A8): the refused-source placeholder"),
     }
 }
 

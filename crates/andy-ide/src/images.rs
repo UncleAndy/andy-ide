@@ -12,7 +12,7 @@
 //! One cache belongs to one transcript (ARCH D4): it is dropped with it, and its generation
 //! moves on so a late worker answer is discarded instead of resurrecting an entry.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,6 +20,7 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
 use crate::agent::ImageRef;
+use crate::markdown_images::MarkdownImage;
 
 /// The identity of one image's content: SHA-256 over exactly the base64-decoded original file
 /// bytes — never over the base64 text, a MIME, a URI, a filename, pixels or any resized
@@ -117,6 +118,17 @@ pub enum ImageFailure {
     SizeLimit,
     /// A format this build cannot decode — it decodes PNG only — named as supplied (A6).
     UnsupportedFormat { format: String },
+    /// (task t_0aaee2f7) A file source that could not be read — missing, unreadable, or not a
+    /// file: nothing was fetched to show, the source stays visible, and there are no bytes to
+    /// save (A5, S17).
+    UnreadableFile,
+    /// (task t_0aaee2f7) An `http(s)` source: never loaded, on principle — no request is ever
+    /// made, and the URL stays visible in the placeholder (A4, S15).
+    ExternalUrl,
+    /// (task t_0aaee2f7) A source this panel does not take — an unknown scheme, a relative
+    /// path, a `file://` with a host, a `data:` that is not a base64 image — refused before
+    /// anything is read; the source stays visible (A8, S15).
+    UnsupportedSource,
 }
 
 /// The human name for a supplied MIME type — `JPEG`, `WebP`, `GIF`, `PNG` — or the raw MIME
@@ -277,6 +289,11 @@ pub enum DecodeOutcome {
     /// Not decoded, with the reason the placeholder names; the result's `original` says whether
     /// any bytes were kept.
     Failed { reason: ImageFailure },
+    /// (task t_0aaee2f7, S19) The content was already decoded — by the other door, or an
+    /// earlier job in the same era: no second pixel decode happens, the bytes are kept for
+    /// saving, and the line is filed under the entry the key already holds. Only
+    /// [`run_source_job`] answers this; the image-block door never does.
+    Known,
 }
 
 /// The bytes of a PNG's IHDR header after the 8-byte signature, as a flat slice — the four
@@ -435,6 +452,72 @@ pub fn run_decode_job(job: DecodeJob) -> DecodeResult {
             },
         },
     }
+}
+
+/// The content keys the worker side has already decoded, whichever door they came in by
+/// (task t_0aaee2f7, S19): the same file that arrives by Markdown link after its image
+/// block — or the other way round within one era — is answered, not decoded again. The
+/// worker loop records every answer's key here; [`run_source_job`] consults it before any
+/// pixel work. The reverse-order double decode on the image-block door is the known bound
+/// the previous cycle's S5 already recorded: no second entry, no second texture, one key.
+#[derive(Default)]
+pub struct KnownContent {
+    /// The keys whose pixels this transcript's worker has already produced.
+    keys: HashSet<ContentKey>,
+}
+
+impl KnownContent {
+    /// Whether this content was already decoded.
+    pub fn contains(&self, key: &ContentKey) -> bool {
+        todo!("S19 (A3/A5): the decoded-content registry — the coder's source-read card fills this")
+    }
+
+    /// Records one decoded content key. Idempotent.
+    pub fn record(&mut self, key: &ContentKey) {
+        todo!("S19 (A3/A5): the decoded-content registry — the coder's source-read card fills this")
+    }
+}
+
+/// One source read, handed to the worker side (task t_0aaee2f7): the Markdown door's half of
+/// what [`DecodeJob`] is the image-block half of. `PartialEq` is derived — the frozen tests
+/// assert the queue holds nothing, exactly as they do for `DecodeJob` (S13's rule).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceJob {
+    /// The Markdown image, exactly as parsed.
+    pub image: MarkdownImage,
+    /// The transcript era the request belongs to.
+    pub generation: SessionGeneration,
+}
+
+/// Reads one Markdown image's source and answers with the same words an image block's answer
+/// uses (task t_0aaee2f7, S17). Called on the worker side only — the UI thread never calls
+/// this (ARCH D5): the frame does not wait for a file.
+///
+/// The order is the policy, and every check lands before the memory it guards: a `File` is
+/// home-expanded ([`expand_home`]), size-checked by its metadata against
+/// [`MAX_ENCODED_BYTES`], then read — a missing, unreadable or non-file source answers
+/// [`ImageFailure::UnreadableFile`] with no bytes kept; the bytes are hashed with [`key`], a
+/// key the registry already knows answers [`DecodeOutcome::Known`] with no second decode; the
+/// MIME a file claims comes from its extension (`png`, `jpg`/`jpeg`, `webp`, `gif`; anything
+/// else claims nothing and is tried as PNG), and a non-PNG claim answers
+/// [`ImageFailure::UnsupportedFormat`] with the bytes kept saveable — then the same
+/// dimension, pixel and byte limits [`run_decode_job`] enforces, and the same decode. A
+/// `Data` source never touches a file: its base64 text is length-checked against the implied
+/// [`MAX_ENCODED_BYTES`] before it is decoded at all, then it walks the identical path.
+///
+/// Placeholder: no reading, hashing or decoding exists here yet. The frozen tests in
+/// `markdown_image_tests.rs` drive it by hand and turn green when the coder's source-read
+/// card fills this.
+pub fn run_source_job(job: SourceJob, home: Option<&Path>, known: &KnownContent) -> DecodeResult {
+    todo!("S17 (A1/A2/A4/A5/A6): the source read — the coder's source-read card fills this")
+}
+
+/// Where a `~/…` path stands: the given home, when there is one (S15/S17). A path that does
+/// not start with `~` is itself; `~` alone is the home; `~name/…` — another user's home — is
+/// not this panel's to guess and answers `None`. Pure: the worker passes the home it holds,
+/// and the frozen tests pass their own, so no test ever reads an environment variable.
+pub fn expand_home(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    todo!("S17 (A1/A5): the home expansion — the coder's source-read card fills this")
 }
 
 /// The images of one session transcript: one cache per transcript, never a process-wide
@@ -608,6 +691,11 @@ impl TranscriptImages {
         match result.key {
             Some(content_key) => {
                 let entry = match result.outcome {
+                    // (task t_0aaee2f7, S19) The image-block door never answers `Known` — its
+                    // jobs run in `run_decode_job`, which cannot produce one — so a wire answer
+                    // claiming it is not this door's to file: dropped, never guessed at. The
+                    // source door files its `Known` answers in `apply_source_result`.
+                    DecodeOutcome::Known => return,
                     DecodeOutcome::Decoded { pixels } => {
                         let dimensions = (pixels.width(), pixels.height());
                         self.pixels.insert(content_key, pixels);
@@ -640,6 +728,9 @@ impl TranscriptImages {
                         // Nothing to key by, so nothing is decoded.
                         return;
                     }
+                    // (task t_0aaee2f7, S19) The wire door never answers `Known`, and a
+                    // keyless answer is never content: nothing to file either way.
+                    DecodeOutcome::Known => return,
                 };
                 let entry = ImageEntry::Failed { reason, original };
                 for line in lines {
@@ -734,6 +825,71 @@ impl TranscriptImages {
     pub fn clear_pixels(&mut self, key: &ContentKey) {
         self.pixels.remove(key);
     }
+
+    // --- The Markdown door (task t_0aaee2f7, S18) ---
+    //
+    // Mirrors of the image-block door's methods, one seam per step of the same corridor:
+    // a Markdown image is identified by itself (the way an `ImageRef` identifies a block's
+    // line), its source's own text is what a read is deduplicated by, and its content is
+    // filed under the same [`ContentKey`] a block's content is — one entry per file, however
+    // it arrived. The existing methods above are frozen-tested as they stand; these are the
+    // coder's cache-seam card to fill.
+
+    /// Records a Markdown image and asks for its source to be read and decoded, at most once
+    /// per source text: a repaint re-reads the standing, it never reads the file again
+    /// (A3, S18). A remote or refused source is never dispatched — its standing is filed
+    /// here, on the UI thread, with no job in any queue, which is the whole of A4's proof:
+    /// there is nothing a worker could fetch with.
+    pub fn request_source(&mut self, image: &MarkdownImage, generation: SessionGeneration) {
+        todo!(
+            "S18 (A1/A3/A4): the Markdown door's request — the coder's cache-seam card fills this"
+        )
+    }
+
+    /// This Markdown image's standing, without any work of its own: `None` until it has one
+    /// (S18).
+    pub fn entry_of_source(&self, image: &MarkdownImage) -> Option<&ImageEntry> {
+        todo!("S18 (A5): the Markdown door's standing — the coder's cache-seam card fills this")
+    }
+
+    /// The next source job for the worker side to run: `None` when there is nothing to do.
+    /// The manual-cache seam the frozen tests drive by hand, as they drive [`Self::next_job`]
+    /// for the image-block door (S18).
+    pub fn next_source_job(&mut self) -> Option<SourceJob> {
+        todo!("S18 (A3): the Markdown door's queue — the coder's cache-seam card fills this")
+    }
+
+    /// Files a source job's answer (S18, S19): a result from another era is discarded; a
+    /// `Known` answer resolves the line under the entry its key already holds without filing
+    /// anything of its own; a failure without bytes keeps its standing per line, the way
+    /// [`Self::apply_result`] keeps the image-block door's.
+    pub fn apply_source_result(&mut self, result: DecodeResult) {
+        todo!("S18 (A3/A5): the Markdown door's filing — the coder's cache-seam card fills this")
+    }
+
+    /// The content key a Markdown image stands under, when it has one — the save flow reads
+    /// it to prefill the target name (A7, S21).
+    pub fn content_key_of_source(&self, image: &MarkdownImage) -> Option<ContentKey> {
+        todo!("S18 (A7): the Markdown door's key — the coder's cache-seam card fills this")
+    }
+
+    /// The pixels of this Markdown image's ready entry, while the texture has not been
+    /// created (S18) — the upload path's other half.
+    pub fn texture_pixels_source(
+        &self,
+        image: &MarkdownImage,
+    ) -> Option<(ContentKey, &image::RgbaImage)> {
+        todo!("S18 (A1): the Markdown door's pixels — the coder's cache-seam card fills this")
+    }
+
+    /// How many source jobs this transcript has ever dispatched: the S5 mirror for the
+    /// Markdown door — what the frozen tests count to prove one read per source and no read
+    /// at all for a URL (A3, A4).
+    pub fn source_attempts(&self) -> usize {
+        todo!(
+            "S18 (A3/A4): the Markdown door's dispatch count — the coder's cache-seam card fills this"
+        )
+    }
 }
 
 impl Default for TranscriptImages {
@@ -800,6 +956,19 @@ impl SaveFlow {
             filename: suggested_filename(image, content_key).unwrap_or_default(),
             state: SaveFlowState::Editing,
         }
+    }
+
+    /// Opens the same form for one Markdown image (task t_0aaee2f7, A7, S21): the same
+    /// heading, the same buttons, the same write — one form for both doors, prefilled by
+    /// [`suggested_filename_source`] and with the workspace root as the default directory,
+    /// when there is one. With none, the empty path stands for "none chosen", exactly as the
+    /// image-block door's form does (S13).
+    pub fn open_source(
+        image: &MarkdownImage,
+        content_key: Option<&ContentKey>,
+        default_directory: Option<&Path>,
+    ) -> Self {
+        todo!("S21 (A7): the Markdown door's save form — the coder's save-seam card fills this")
     }
 
     /// Where the save stands.
@@ -919,4 +1088,18 @@ pub fn suggested_filename(image: &ImageRef, content_key: Option<&ContentKey>) ->
         _ => "bin",
     };
     Some(format!("image-{hex}.{extension}"))
+}
+
+/// The name the form is prefilled with for one Markdown image (task t_0aaee2f7, A7, S21): the
+/// sanitized alt first — the caption is the agent's own name for its picture — then a usable
+/// leaf of a file source, then `image-<first 12 lowercase hex of the content key>.<ext>`,
+/// the extension from the source's claimed MIME by the map S1 already fixed. A `data:`
+/// source yields no leaf — its content is already the payload, not a file — and the alt,
+/// unusable, falls through rather than being dropped wholesale (S10's rule, this door's
+/// order). The unmodified source stays on screen next to whatever the suggestion is.
+pub fn suggested_filename_source(
+    image: &MarkdownImage,
+    content_key: Option<&ContentKey>,
+) -> Option<String> {
+    todo!("S21 (A7): the Markdown door's suggestion — the coder's save-seam card fills this")
 }

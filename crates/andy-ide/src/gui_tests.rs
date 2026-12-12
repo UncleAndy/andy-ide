@@ -14513,3 +14513,237 @@ mod the_project_directory {
         });
     }
 }
+
+/// The Markdown-image contract at the window, frozen by this cycle's spec-author (task
+/// `t_0aaee2f7`): the window halves of A1, A4 and A7. Everything above this mod predates the
+/// conveyor and stands as it was; this mod is this cycle's frozen zone, and no one edits it —
+/// the coder's drawing card turns it green.
+///
+/// The window is driven the way `image_gui_tests.rs` drives the image-block door — the real
+/// `App`, the real panels, queried as a tree of labelled widgets — with the same difference
+/// the contract requires: the image cache is the manual one, and the source jobs run only
+/// when this file pumps them, between frames. No thread, no clock, no network — which is
+/// also how A4 is proven: a URL that is never loaded leaves no job in any queue.
+mod markdown_images_gui {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use crate::agent::Line;
+    use crate::app::App;
+    use crate::images::{HEIGHT_CAP, KnownContent, TranscriptImages, run_source_job};
+
+    /// How many frames a window may take to settle (the panel wakes itself whenever the agent
+    /// speaks; the rest of this file settled on the same number).
+    const SETTLING_STEPS: u64 = 16;
+
+    /// A window on a project, with the image worker driven by hand.
+    struct MdGui {
+        harness: Harness<'static, App>,
+        project: tempfile::TempDir,
+        _config: tempfile::TempDir,
+    }
+
+    impl MdGui {
+        fn new() -> Self {
+            let project = tempfile::tempdir().expect("a project");
+            let config = tempfile::tempdir().expect("a configuration directory");
+            let mut app = App::with_config_dir(
+                config.path().to_path_buf(),
+                Some(project.path().to_path_buf()),
+                None,
+            );
+            // The window's own cache would run its jobs on a background worker; the test is
+            // the worker, for the source door exactly as for the image-block door.
+            app.state.agent.images = TranscriptImages::manual();
+            let mut harness = Harness::builder()
+                .with_step_dt(1.0 / 60.0)
+                .with_max_steps(SETTLING_STEPS)
+                .build_ui_state(|ui, app: &mut App| app.draw(ui), app);
+            harness.set_size(egui::vec2(1200.0, 800.0));
+            harness.run();
+            Self {
+                harness,
+                project,
+                _config: config,
+            }
+        }
+
+        /// Runs frames until the window settles.
+        fn settle(&mut self) {
+            self.harness.run();
+        }
+
+        fn app(&self) -> &App {
+            self.harness.state()
+        }
+
+        fn app_mut(&mut self) -> &mut App {
+            self.harness.state_mut()
+        }
+
+        /// Runs the image worker's source side to completion, in this thread, between frames,
+        /// recording every answer's key the way the worker loop does.
+        fn pump_sources(&mut self, known: &mut KnownContent) {
+            while let Some(job) = self.app_mut().state.agent.images.next_source_job() {
+                let answer = run_source_job(job, None, known);
+                if let Some(content_key) = answer.key {
+                    known.record(&content_key);
+                }
+                self.app_mut()
+                    .state
+                    .agent
+                    .images
+                    .apply_source_result(answer);
+            }
+        }
+    }
+
+    /// A tiny deterministic PNG (the same fixture helper as `image_tests.rs`, kept here so
+    /// each frozen file stands on its own).
+    fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+        let mut image = image::RgbaImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                image.put_pixel(x, y, image::Rgba([200, 40, 90, 255]));
+            }
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("a tiny PNG encodes");
+        bytes.into_inner()
+    }
+
+    /// M13 (A1, the window half): an answer whose Markdown links a local file renders the
+    /// picture — fitted to the column, capped in height, its aspect kept — and the words
+    /// around the link are still the agent's words.
+    #[test]
+    fn m13_a_markdown_link_renders_a_fitted_thumbnail() {
+        let mut gui = MdGui::new();
+        let tall = gui.project.path().join("tall.png");
+        std::fs::write(&tall, png_bytes(80, 640)).expect("the tall fixture");
+        let answer = format!(
+            "Here is the chart you asked for:\n\n![tall chart](file://{})\n\nThe values are \
+             in the picture.",
+            tall.display()
+        );
+        gui.app_mut()
+            .state
+            .agent
+            .transcript
+            .push(Line::Agent(answer));
+        gui.settle();
+        let mut known = KnownContent::default();
+        gui.pump_sources(&mut known);
+        gui.settle();
+
+        let rect = gui
+            .harness
+            .query_by_label_contains("tall.png")
+            .expect("the Markdown link did not render a thumbnail")
+            .rect();
+        let (w, h) = (rect.width(), rect.height());
+        assert!(
+            w > 0.0 && h > 0.0,
+            "the Markdown image renders no frame: {w}x{h}"
+        );
+        assert!(
+            (h - HEIGHT_CAP).abs() <= 1.5,
+            "the Markdown thumbnail stands {h} tall, not capped at {HEIGHT_CAP}"
+        );
+        assert!(
+            (w * 640.0 - h * 80.0).abs() <= 1.5 * 640.0,
+            "the frame does not keep the image's aspect ratio: {w}x{h}"
+        );
+        // The words around the link are still the agent's words: the split does not eat the
+        // prose the picture stood in.
+        gui.harness
+            .query_by_label_contains("Here is the chart you asked for")
+            .expect("the answer's words around the image were lost");
+    }
+
+    /// M14 (A4, the window half): a remote URL renders a placeholder that says so, keeps the
+    /// URL and the alt visible — and no job exists that could have fetched anything.
+    #[test]
+    fn m14_a_remote_url_renders_a_placeholder_and_loads_nothing() {
+        let mut gui = MdGui::new();
+        gui.app_mut().state.agent.transcript.push(Line::Agent(
+            "The quarter's numbers:\n\n![the q4 board](https://example.test/charts/q4.png)"
+                .to_owned(),
+        ));
+        gui.settle();
+
+        gui.harness
+            .query_by_label_contains("External URL not loaded")
+            .expect("a remote URL did not say it is not loaded");
+        gui.harness
+            .query_by_label_contains("https://example.test/charts/q4.png")
+            .expect("the placeholder does not keep the URL visible");
+        gui.harness
+            .query_by_label_contains("the q4 board")
+            .expect("the alt did not caption the placeholder");
+        // A4 is proven, not promised: there is no job in any queue that a worker could have
+        // fetched with.
+        assert_eq!(
+            gui.app().state.agent.images.source_attempts(),
+            0,
+            "a remote URL dispatched a source job"
+        );
+        assert!(
+            gui.app_mut().state.agent.images.next_source_job().is_none(),
+            "a remote URL left a job in the queue"
+        );
+        // And no thumbnail was drawn for it.
+        assert!(
+            gui.harness
+                .query_by_label_contains("image https://example.test/charts/q4.png")
+                .is_none(),
+            "a remote URL drew a thumbnail"
+        );
+    }
+
+    /// M15 (A7, the window half): a click on a Markdown thumbnail opens the same save form the
+    /// image-block door opens, and the Save writes the linked file's own bytes under the
+    /// alt's name — never the thumbnail's pixels.
+    #[test]
+    fn m15_clicking_a_markdown_thumbnail_saves_the_original_under_the_alt() {
+        let mut gui = MdGui::new();
+        let original = png_bytes(80, 640);
+        let deep = gui.project.path().join("deep.png");
+        std::fs::write(&deep, original.clone()).expect("the original fixture");
+        let answer = format!("![the answer.png](file://{})", deep.display());
+        gui.app_mut()
+            .state
+            .agent
+            .transcript
+            .push(Line::Agent(answer));
+        gui.settle();
+        let mut known = KnownContent::default();
+        gui.pump_sources(&mut known);
+        gui.settle();
+
+        gui.harness
+            .query_by_label_contains("deep.png")
+            .expect("the Markdown thumbnail is on screen")
+            .click();
+        gui.settle();
+        gui.harness
+            .query_by_label_contains("Save image")
+            .expect("clicking the Markdown thumbnail does not open the save form");
+        gui.harness
+            .query_by_label("Save")
+            .expect("the form's Save button")
+            .click();
+        gui.settle();
+        gui.harness
+            .query_by_label_contains("Saved")
+            .expect("the form does not say the file was saved");
+
+        let saved = std::fs::read(gui.project.path().join("the answer.png"))
+            .expect("the save did not write the file under the alt's name");
+        assert_eq!(
+            saved, original,
+            "the save did not write the linked file's original bytes"
+        );
+    }
+}
