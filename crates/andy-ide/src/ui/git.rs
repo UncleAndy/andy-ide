@@ -34,7 +34,7 @@ enum Asked {
 }
 
 pub fn panel(ui: &mut Ui, state: &mut AppState) {
-    state.git.refresh(false);
+    state.git.refresh_on_panel();
 
     let mut asked = None;
     ui.horizontal(|ui| {

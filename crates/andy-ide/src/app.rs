@@ -263,6 +263,8 @@ impl App {
         // Nothing has been drawn yet this frame: the editor says so itself when its tab
         // draws, and the hint is only asked about text that was actually on screen.
         self.state.editor_drawn = false;
+        // Git reads happen on panel entry and action completion, never on an idle-frame timer.
+        self.state.git.begin_frame();
         // The worker is given a door into this window: an event that arrives while the window
         // is away has nobody to read it, and the frame that would read it may never come.
         self.state.agent.waker.watch(ui.ctx());
@@ -388,7 +390,7 @@ impl App {
         // the mouse was moved. The window polls for as long as a command is out, wherever the person is
         // looking, and asks for the frames that make the polling happen.
         if self.state.git.network_busy.is_some() {
-            self.state.git.refresh(false);
+            self.state.git.poll();
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -423,6 +425,7 @@ impl App {
                 .style(style)
                 .show_inside(ui, &mut viewer);
         });
+        self.state.git.finish_frame();
 
         // A picture the agent sent is meant to be seen, and clicked (A3): the panel it stands in
         // is given the room a capped thumbnail needs.

@@ -51,7 +51,7 @@ fn shown_refs(refs: &[RefMark]) -> (Vec<&RefMark>, usize) {
 }
 
 pub fn panel(ui: &mut Ui, state: &mut AppState) {
-    state.git.refresh(false);
+    state.git.refresh_on_panel();
 
     ui.horizontal(|ui| {
         ui.strong("History");
@@ -128,10 +128,15 @@ pub fn body(ui: &mut Ui, state: &mut AppState) {
 
     let selected = state.git.commit_selected;
     let mut clicked = None;
+    // Only visible rows are laid out and painted. The old enumerate loop built every commit widget
+    // on every frame, so a large history paid for all rows even when the scrollbar showed a handful.
+    let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    let commit_count = state.git.commits.len();
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for (index, commit) in state.git.commits.iter().enumerate() {
+        .show_rows(ui, row_height, commit_count, |ui, rows| {
+            for index in rows {
+                let commit = &state.git.commits[index];
                 let response = commit_row(ui, Some(index) == selected, commit);
                 if response.clicked() {
                     clicked = Some(index);

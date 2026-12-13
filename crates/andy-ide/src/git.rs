@@ -6,12 +6,8 @@
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use std::time::{Duration, Instant};
 
 use ide_git::{Area, Branch, Change, Commit, LineMark, Repo};
-
-/// How often the panels re-read the repository while they are on screen.
-pub const REFRESH: Duration = Duration::from_millis(1200);
 
 /// How much history the panel keeps: enough to find yesterday's commit, not the
 /// whole of a decade-old repository.
@@ -98,7 +94,12 @@ pub struct GitState {
     root: Option<std::path::PathBuf>,
     /// Margin marks per file, with the timestamps they were computed at.
     marks: std::collections::HashMap<PathBuf, MarksEntry>,
-    last_read: Option<Instant>,
+    /// A panel entry or a completed repository action requests one fresh snapshot.
+    refresh_requested: bool,
+    /// Whether the panel was drawn in the previous frame.
+    panel_was_visible: bool,
+    /// Whether the panel has been drawn in the current frame.
+    panel_seen: bool,
 }
 
 impl GitState {
@@ -116,7 +117,9 @@ impl GitState {
             .repo
             .as_ref()
             .is_some_and(|repo| !repo.remotes().is_empty());
-        self.last_read = None;
+        self.refresh_requested = true;
+        self.panel_was_visible = false;
+        self.panel_seen = false;
         self.changes.clear();
         self.commits.clear();
         self.error = None;
@@ -125,23 +128,46 @@ impl GitState {
         }
     }
 
-    /// Re-reads the repository if enough time has passed, or if `force`d.
+    /// Starts a new frame. The active Git panel calls [`Self::refresh_on_panel`] once below.
+    pub fn begin_frame(&mut self) {
+        self.panel_seen = false;
+    }
+
+    /// Records whether the Git panel was visible, so the next frame can detect re-entry.
+    pub fn finish_frame(&mut self) {
+        self.panel_was_visible = self.panel_seen;
+    }
+
+    /// Polls only completion of a background Git action; it never starts a periodic repository read.
+    pub fn poll(&mut self) {
+        self.poll_network();
+    }
+
+    /// Refreshes once when the Git panel becomes visible in this frame.
+    pub fn refresh_on_panel(&mut self) {
+        self.poll_network();
+        if !self.panel_seen {
+            if !self.panel_was_visible {
+                self.refresh(true);
+            }
+            self.panel_seen = true;
+        }
+    }
+
+    /// Re-reads one requested repository snapshot.
     ///
-    /// A finished network command is picked up here first: the panel calls this every
-    /// frame, so the answer lands as soon as there is one.
+    /// Routine frames only poll a finished asynchronous action. A fresh status/history read is
+    /// requested by entering the panel, changing projects, or completing a Git action; it is not
+    /// driven by a wall-clock timer.
     pub fn refresh(&mut self, force: bool) {
         self.poll_network();
+        if !force && !self.refresh_requested {
+            return;
+        }
         let Some(repo) = &self.repo else {
             return;
         };
-        let due = match self.last_read {
-            None => true,
-            Some(at) => force || at.elapsed() >= REFRESH,
-        };
-        if !due {
-            return;
-        }
-        self.last_read = Some(Instant::now());
+        self.refresh_requested = false;
         match repo.changes() {
             Ok(changes) => {
                 self.changes = changes;
