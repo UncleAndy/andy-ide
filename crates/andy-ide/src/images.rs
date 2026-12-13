@@ -1165,6 +1165,7 @@ impl TranscriptImages {
     /// The next source job for the worker side to run: `None` when there is nothing to do.
     /// The manual-cache seam the frozen tests drive by hand, as they drive [`Self::next_job`]
     /// for the image-block door (S18).
+    #[allow(dead_code)]
     pub fn next_source_job(&mut self) -> Option<SourceJob> {
         let job = self.source_queued.pop_front()?;
         self.source_in_flight.push_back(job.clone());
@@ -1257,6 +1258,7 @@ impl TranscriptImages {
     /// How many source jobs this transcript has ever dispatched: the S5 mirror for the
     /// Markdown door — what the frozen tests count to prove one read per source and no read
     /// at all for a URL (A3, A4).
+    #[allow(dead_code)]
     pub fn source_attempts(&self) -> usize {
         self.source_attempts
     }
