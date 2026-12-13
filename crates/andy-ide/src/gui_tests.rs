@@ -14552,6 +14552,15 @@ mod markdown_images_gui {
                 Some(project.path().to_path_buf()),
                 None,
             );
+            // These are transcript-rendering tests. The default layout leaves the editor active,
+            // so select the agent panel before inserting the answer and pumping its source jobs.
+            let agent = app
+                .dock
+                .find_tab(&crate::ui::Tab::Agent)
+                .expect("the agent tab is in the layout");
+            app.dock
+                .set_active_tab(agent)
+                .expect("activate the agent tab");
             // The window's own cache would run its jobs on a background worker; the test is
             // the worker, for the source door exactly as for the image-block door.
             app.state.agent.images = TranscriptImages::manual();

@@ -38,6 +38,16 @@ impl Gui {
             Some(project.path().to_path_buf()),
             None,
         );
+        // Image assertions exercise the agent panel, not the editor that the default layout
+        // leaves active. Make that panel visible before adding transcript lines so the draw path
+        // requests and paints the image under test.
+        let agent = app
+            .dock
+            .find_tab(&crate::ui::Tab::Agent)
+            .expect("the agent tab is in the layout");
+        app.dock
+            .set_active_tab(agent)
+            .expect("activate the agent tab");
         // The window's own cache would run its jobs on a background worker; the test is the
         // worker (ARCH, cache API: jobs out, answers back — the seam the UI thread owns).
         app.state.agent.images = TranscriptImages::manual();
