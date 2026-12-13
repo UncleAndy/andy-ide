@@ -4,7 +4,7 @@
 //! its own tab model: the strip has to show dirty markers and offer per-tab
 //! closing with the unsaved-changes guard.
 
-use egui::Ui;
+use egui::{RichText, Ui};
 
 use crate::state::{Action, AppState};
 
@@ -55,7 +55,11 @@ pub fn strip(ui: &mut Ui, state: &mut AppState) {
                     if response.middle_clicked() {
                         close = Some(*index);
                     }
-                    if ui.small_button("x").on_hover_text("close").clicked() {
+                    if ui
+                        .small_button(RichText::new("×").size(8.0))
+                        .on_hover_text("close")
+                        .clicked()
+                    {
                         close = Some(*index);
                     }
                     ui.add_space(2.0);
