@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] — 2026-12-13
+
+A maintenance release focused on making the window quieter and more predictable during everyday use.
+
+### Git panel
+
+- Git status and history are refreshed on panel entry, project changes, and completion of Git actions
+  instead of being reread on an idle timer. Background network operations still report completion while
+  the window is open.
+- Large histories use virtualized rows, so only the commits visible in the scroll area are laid out and
+  painted.
+
+### Interface
+
+- The close controls on the `Terminal`, `Git` and `Agent` tabs, the close-all control, and the panel
+  collapse arrows are visibly smaller while their click targets remain unchanged.
+- Agent status and model controls use compact carets instead of oversized triangles.
+- The active tab stays in place while the agent works.
+
 ## [0.3.0] — 2026-12-11
 
 The agent's pictures, in the conversation: an image an agent returns is drawn in the chat history
