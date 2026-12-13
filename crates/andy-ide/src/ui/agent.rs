@@ -1011,7 +1011,7 @@ fn status(ui: &mut Ui, state: &mut AppState) {
                 // that has to be opened to find out what is answering. The list itself is
                 // drawn by `models`, above this line.
                 let button = ui
-                    .button(format!("{shown} ˅"))
+                    .button(format!("{shown} ▾"))
                     .on_hover_text("Choose the model that answers");
                 state.agent.model_button = Some(button.rect);
                 if button.clicked() {
@@ -1037,7 +1037,7 @@ fn status(ui: &mut Ui, state: &mut AppState) {
                     let choices = option.choices.clone();
                     let shown = option.current_name().unwrap_or_else(|| option.name.clone());
                     let mut asked = None;
-                    ui.menu_button(format!("{shown} ˅"), |ui| {
+                    ui.menu_button(format!("{shown} ▾"), |ui| {
                         for choice in &choices {
                             let chosen = current.as_deref() == Some(choice.value.as_str());
                             if ui.selectable_label(chosen, &choice.name).clicked() && !chosen {
@@ -1084,7 +1084,7 @@ fn status(ui: &mut Ui, state: &mut AppState) {
                     .unwrap_or_else(|| "mode —".to_owned());
                 let choices = permissions.clone();
                 let mut asked = None;
-                ui.menu_button(format!("{shown} ˅"), |ui| {
+                ui.menu_button(format!("{shown} ▾"), |ui| {
                     for option in &choices {
                         let chosen = mode.as_deref() == Some(option.id.as_str());
                         if ui.selectable_label(chosen, &option.name).clicked() && !chosen {

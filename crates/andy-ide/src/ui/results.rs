@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Key, Modal, RichText};
+use egui::{Key, Modal};
 
 use crate::state::{Action, display_name};
 
@@ -211,11 +211,7 @@ impl Results {
                 };
                 ui.heading(heading);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button(RichText::new("×").size(8.0))
-                        .on_hover_text("close")
-                        .clicked()
-                    {
+                    if ui.small_button("x").on_hover_text("close").clicked() {
                         open = false;
                     }
                 });

@@ -20,7 +20,6 @@ A maintenance release focused on making the window quieter and more predictable 
 
 - The close controls on the `Terminal`, `Git` and `Agent` tabs, the close-all control, and the panel
   collapse arrows are visibly smaller while their click targets remain unchanged.
-- Agent status and model controls use compact carets instead of oversized triangles.
 - The active tab stays in place while the agent works.
 
 ## [0.3.0] — 2026-12-11
