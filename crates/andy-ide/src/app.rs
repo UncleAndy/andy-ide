@@ -389,10 +389,9 @@ impl App {
         // finished while the person read `History` — or the editor — sat there with the old list until
         // the mouse was moved. The window polls for as long as a command is out, wherever the person is
         // looking, and asks for the frames that make the polling happen.
-        if self.state.git.network_busy.is_some() {
-            self.state.git.poll();
+        if self.state.git.poll() {
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
+                .request_repaint_after(std::time::Duration::from_millis(50));
         }
 
         // The band between the window's edge and the panel that holds the tabs is one point: the tab

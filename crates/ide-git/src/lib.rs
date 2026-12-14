@@ -148,11 +148,18 @@ impl Repo {
     pub fn changes(&self) -> anyhow::Result<Vec<Change>> {
         let mut changes = Vec::new();
 
-        for item in self
+        // Submodule worktrees can hold tens of thousands of files (vendored libraries). The
+        // default status walks each of them, and that walk blocks the panel on a clean repository.
+        // `--ignore-submodules=dirty` matches what git offers for this: a submodule whose checked-out
+        // commit differs from the index is still reported, but its own working tree is not walked.
+        let platform = self
             .inner
             .status(gix::progress::Discard)?
-            .into_iter(Vec::new())?
-        {
+            .index_worktree_submodules(Some(gix::status::Submodule::Given {
+                ignore: gix::submodule::config::Ignore::Dirty,
+                check_dirty: false,
+            }));
+        for item in platform.into_iter(Vec::new())? {
             match item? {
                 gix::status::Item::IndexWorktree(WorktreeItem::Modification {
                     rela_path,

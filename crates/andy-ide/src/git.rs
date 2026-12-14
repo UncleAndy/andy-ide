@@ -24,6 +24,38 @@ struct MarksEntry {
     marks: Vec<LineMark>,
 }
 
+/// One repository read, made off the UI thread and applied when it arrives.
+struct Snapshot {
+    changes: Result<Vec<Change>, String>,
+    branches: Result<Vec<Branch>, String>,
+    commits: Result<Vec<Commit>, String>,
+    has_remote: bool,
+}
+
+fn snapshot_of(repo: &Repo, check_remote: bool) -> Snapshot {
+    Snapshot {
+        changes: repo.changes().map_err(|error| format!("{error}")),
+        branches: repo.branches().map_err(|error| format!("{error}")),
+        commits: repo.log(HISTORY).map_err(|error| format!("{error}")),
+        has_remote: check_remote && !repo.remotes().is_empty(),
+    }
+}
+
+fn read_repository(root: &Path, check_remote: bool) -> Snapshot {
+    match Repo::discover(root) {
+        Some(repo) => snapshot_of(&repo, check_remote),
+        None => {
+            let error = "This project is not a repository.".to_owned();
+            Snapshot {
+                changes: Err(error.clone()),
+                branches: Ok(Vec::new()),
+                commits: Err(error),
+                has_remote: false,
+            }
+        }
+    }
+}
+
 /// One diff, ready to be drawn — a working change or a commit.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DiffView {
@@ -94,6 +126,8 @@ pub struct GitState {
     root: Option<std::path::PathBuf>,
     /// Margin marks per file, with the timestamps they were computed at.
     marks: std::collections::HashMap<PathBuf, MarksEntry>,
+    /// The repository read running on its own thread, when one is.
+    refresh_job: Option<std::sync::mpsc::Receiver<Snapshot>>,
     /// A panel entry or a completed repository action requests one fresh snapshot.
     refresh_requested: bool,
     /// Whether the panel was drawn in the previous frame.
@@ -117,6 +151,8 @@ impl GitState {
             .repo
             .as_ref()
             .is_some_and(|repo| !repo.remotes().is_empty());
+        // An answer for the previous project is of no use to this one.
+        self.refresh_job = None;
         self.refresh_requested = true;
         self.panel_was_visible = false;
         self.panel_seen = false;
@@ -138,37 +174,80 @@ impl GitState {
         self.panel_was_visible = self.panel_seen;
     }
 
-    /// Polls only completion of a background Git action; it never starts a periodic repository read.
-    pub fn poll(&mut self) {
+    /// Polls background work; returns whether that work is still in flight.
+    pub fn poll(&mut self) -> bool {
         self.poll_network();
+        self.poll_refresh();
+        self.network.is_some() || self.refresh_job.is_some()
     }
 
-    /// Refreshes once when the Git panel becomes visible in this frame.
+    /// Whether a repository read is still on its way.
+    #[cfg(test)]
+    pub fn is_refreshing(&self) -> bool {
+        self.refresh_job.is_some() || self.refresh_requested
+    }
+
+    /// Refreshes once when the Git panel becomes visible in this frame, off the UI thread.
     pub fn refresh_on_panel(&mut self) {
-        self.poll_network();
+        self.poll();
         if !self.panel_seen {
             if !self.panel_was_visible {
-                self.refresh(true);
+                self.start_refresh();
             }
             self.panel_seen = true;
         }
     }
 
-    /// Re-reads one requested repository snapshot.
-    ///
-    /// Routine frames only poll a finished asynchronous action. A fresh status/history read is
-    /// requested by entering the panel, changing projects, or completing a Git action; it is not
-    /// driven by a wall-clock timer.
-    pub fn refresh(&mut self, force: bool) {
-        self.poll_network();
-        if !force && !self.refresh_requested {
+    /// Starts a repository read on its own thread. Entering a panel must not wait for a status
+    /// walk over a large work tree, so the previous snapshot stays on screen until the answer lands.
+    fn start_refresh(&mut self) {
+        self.refresh_requested = true;
+        self.start_refresh_if_idle();
+    }
+
+    fn start_refresh_if_idle(&mut self) {
+        if self.refresh_job.is_some() || !self.refresh_requested {
             return;
         }
-        let Some(repo) = &self.repo else {
+        let Some(root) = self.root.clone() else {
+            self.refresh_requested = false;
             return;
         };
+        if self.repo.is_none() {
+            self.refresh_requested = false;
+            return;
+        }
         self.refresh_requested = false;
-        match repo.changes() {
+        let check_remote = !self.has_remote;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.refresh_job = Some(receiver);
+        std::thread::spawn(move || {
+            let _ = sender.send(read_repository(&root, check_remote));
+        });
+    }
+
+    fn poll_refresh(&mut self) {
+        let Some(receiver) = &self.refresh_job else {
+            return;
+        };
+        let snapshot = match receiver.try_recv() {
+            Ok(snapshot) => snapshot,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.refresh_job = None;
+                self.error = Some("the repository read went away without an answer".to_owned());
+                return;
+            }
+        };
+        self.refresh_job = None;
+        self.apply_snapshot(snapshot);
+        if self.refresh_requested {
+            self.start_refresh_if_idle();
+        }
+    }
+
+    fn apply_snapshot(&mut self, snapshot: Snapshot) {
+        match snapshot.changes {
             Ok(changes) => {
                 self.changes = changes;
                 self.error = None;
@@ -182,15 +261,17 @@ impl GitState {
                     self.diff = None;
                 }
             }
-            Err(error) => self.error = Some(format!("{error}")),
+            Err(error) => self.error = Some(error),
         }
-        self.branches = repo.branches().unwrap_or_default();
+        if let Ok(branches) = snapshot.branches {
+            self.branches = branches;
+        }
         // Asked until the answer is yes: a project cloned in a terminal while the
         // window was open gets its buttons without a restart.
         if !self.has_remote {
-            self.has_remote = !repo.remotes().is_empty();
+            self.has_remote = snapshot.has_remote;
         }
-        match repo.log(HISTORY) {
+        match snapshot.commits {
             Ok(commits) => {
                 self.commits = commits;
                 if self
@@ -200,8 +281,24 @@ impl GitState {
                     self.commit_selected = None;
                 }
             }
-            Err(error) => self.error = Some(format!("{error}")),
+            Err(error) => self.error = Some(error),
         }
+    }
+
+    /// Re-reads one requested repository snapshot synchronously. Used by actions whose effect must
+    /// be visible immediately and by tests; switching a panel uses `refresh_on_panel` instead.
+    pub fn refresh(&mut self, force: bool) {
+        self.poll_network();
+        if !force && !self.refresh_requested {
+            return;
+        }
+        let Some(repo) = &self.repo else {
+            return;
+        };
+        self.refresh_job = None;
+        self.refresh_requested = false;
+        let snapshot = snapshot_of(repo, !self.has_remote);
+        self.apply_snapshot(snapshot);
     }
 
     /// Whether a click on the commit with this id is the second of a double click.

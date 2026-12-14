@@ -5734,6 +5734,16 @@ mod the_git_panel {
             .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num9);
         gui.settle();
         gui.settle();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while gui.app().state.git.is_refreshing() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the Git panel's background read did not finish"
+            );
+            gui.settle();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        gui.settle();
     }
 
     #[test]
