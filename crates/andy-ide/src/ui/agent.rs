@@ -24,13 +24,44 @@ pub fn copy_claim(frame: u64) -> egui::Id {
     egui::Id::new(("the conversation's copy", frame))
 }
 
+/// Whether any text is selected in the conversation: a selectable label in the transcript,
+/// or the read-only text edit that draws a code block.
+pub fn selection_exists(ctx: &egui::Context) -> bool {
+    if ctx
+        .plugin::<egui::text_selection::LabelSelectionState>()
+        .lock()
+        .has_selection()
+    {
+        return true;
+    }
+    focused_text_selection(ctx)
+}
+
+fn focused_text_selection(ctx: &egui::Context) -> bool {
+    let focused = ctx.memory(|memory| memory.focused());
+    focused
+        .and_then(|id| egui::text_edit::TextEditState::load(ctx, id))
+        .and_then(|state| state.cursor.char_range())
+        .is_some_and(|range| range.primary != range.secondary)
+}
+
 pub fn panel(ui: &mut Ui, state: &mut AppState) {
     // Where the panel was drawn, for the tests that point at it.
     // Where the panel was drawn, for the tests that point at it. The agent itself is worked by
     // the window every frame (see `App::draw`): a panel that is not on screen is not drawn, and
     // its conversation would go unread.
-    state.agent.shown_rect = Some(ui.max_rect());
+    let panel_rect = ui.max_rect();
+    state.agent.shown_rect = Some(panel_rect);
     state.agent.shown = true;
+    if ui.input(|input| {
+        input.pointer.primary_pressed()
+            && input
+                .pointer
+                .press_origin()
+                .is_some_and(|pos| panel_rect.contains(pos))
+    }) {
+        state.agent.press_in_panel = true;
+    }
     // A panel drawn after a frame in which it was not drawn has just come to the front, and a person
     // who switches to the agent means to say something to it: the field takes the keyboard then, and
     // only then — a field that asked every frame would take it back from the editor every frame.
@@ -57,22 +88,34 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     }
     if state.agent.wants_copy {
         state.agent.wants_copy = false;
-        // `Event::Copy` is one event for the whole window, and everything that can copy answers it: the
-        // editor answered with the line the caret stood on — no selection needed — so a copy of words
-        // picked out of a conversation sometimes came out as that line instead, or as more words than
-        // were picked out. The claim says which frame the copy belongs to this panel (`ui::editor` reads
-        // it and leaves the event alone); the focus goes to nobody, because egui's own text edits answer
-        // only while they hold it; and it comes back on the next frame, so a caret stays where it was.
-        let frame = ui.ctx().cumulative_frame_nr();
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(copy_claim(frame), true));
-        if let Some(focused) = ui.memory(|memory| memory.focused()) {
-            ui.memory_mut(|memory| memory.surrender_focus(focused));
-            state.agent.refocus = Some(focused);
+        // `Event::Copy` is one event for the whole window, and everything that can copy answers it. The
+        // claim keeps the editor from answering with the line under its caret. A selection in a code
+        // block lives in egui's read-only `TextEdit`, which only answers while it keeps the keyboard;
+        // a selection in transcript labels answers without focus, so only then is the focus put down
+        // for the copy and handed back on the next frame.
+        let labels_selected = ui
+            .ctx()
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .has_selection();
+        let focused = ui.memory(|memory| memory.focused());
+        let text_selected = focused
+            .and_then(|id| egui::text_edit::TextEditState::load(ui.ctx(), id))
+            .and_then(|state| state.cursor.char_range())
+            .is_some_and(|range| range.primary != range.secondary);
+        if labels_selected || text_selected {
+            let frame = ui.ctx().cumulative_frame_nr();
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(copy_claim(frame), true));
+            if labels_selected && let Some(focused) = focused {
+                ui.memory_mut(|memory| memory.surrender_focus(focused));
+                state.agent.refocus = Some(focused);
+            }
+            ui.ctx()
+                .input_mut(|input| input.events.push(egui::Event::Copy));
         }
-        ui.ctx()
-            .input_mut(|input| input.events.push(egui::Event::Copy));
     }
+    let mut let_go_of_selection = false;
     // Andy's way: the words go into the clipboard the moment the left button comes up, and the panel says
     // so. The words themselves come back from the clipboard — the same ones egui copied out of the text it
     // drew — so the count in the notice is the true one.
@@ -104,12 +147,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
             }
         }
         if state.agent.wanting_copy_text.is_none() {
-            // The highlight has done its job: the words are in the clipboard, and a wash left behind would
-            // say "picked out" when nothing is.
-            ui.ctx()
-                .plugin::<egui::text_selection::LabelSelectionState>()
-                .lock()
-                .clear_selection();
+            let_go_of_selection = true;
         }
     }
     // `Shift+Insert` pastes and `Ctrl+Insert` copies in every panel, and each panel maps them for
@@ -147,6 +185,15 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     state.agent.card_rect = None;
     ui.separator();
     transcript(ui, state);
+    if let_go_of_selection {
+        // The highlight has done its job: the words are in the clipboard, and a wash left behind would
+        // say "picked out" when nothing is. Cleared after the conversation drew, because a copy still
+        // arriving this frame must read the selection first.
+        ui.ctx()
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .clear_selection();
+    }
     // Measured here, and not from the conversation's own end: the conversation's height is worked out
     // from this reserve, so a reserve worked out from the conversation is two numbers leaning on each
     // other. A separator is a fixed thing — measure it once and it is known.
@@ -197,6 +244,18 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
         // it was given is the room it took, no further frame is asked for.
         if (below - state.agent.below).abs() > 0.5 {
             state.agent.below = below;
+            ui.ctx().request_repaint();
+        }
+    }
+    // A selection is copied when the primary button comes up, wherever the pointer went and whichever
+    // block holds the selection. The copy itself is issued on the next frame, after the same frame's
+    // drawing has had a chance to create the selection (a double click selects a word on that frame).
+    if ui.input(|input| input.pointer.primary_released()) {
+        let pressed_here = std::mem::take(&mut state.agent.press_in_panel);
+        if pressed_here && selection_exists(ui.ctx()) {
+            state.agent.wants_copy = true;
+            state.agent.wanting_copy_text = Some(std::time::Instant::now());
+            state.agent.copied = Some((0, std::time::Instant::now()));
             ui.ctx().request_repaint();
         }
     }
@@ -1418,40 +1477,6 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
     let waiting = state.agent.asking.is_some() || state.agent.choice.is_some();
     let floor = if waiting { 0.0 } else { 60.0 };
     let height = (ui.available_height() - below).max(floor);
-    // Where the conversation is on screen, for the right-click that asks to copy from it. The sensor
-    // is a hover one on purpose: a click sense here would take the clicks a link in an answer needs
-    // and the drags a selection needs, so the menu is opened by hand from the pointer's own click.
-    let room = room_of(state, ui);
-    let conversation = egui::Rect::from_min_max(
-        egui::pos2(room.left(), ui.cursor().top()),
-        egui::pos2(room.right(), ui.cursor().top() + height),
-    );
-    // Andy's way, and it needs no menu at all: the words are copied the moment the left button comes up.
-    // A popup was the whole of the trouble — it takes the pointer, so the labels under it are no longer
-    // hovered, egui reads "a press with nothing hovered" as a click somewhere else, and the selection is
-    // dropped. Nothing covers the pointer now: egui keeps the highlight while the words are dragged, and
-    // the panel hears the release and asks for the copy.
-    let let_go_of_the_words = ui.input(|input| {
-        input.pointer.button_released(egui::PointerButton::Primary)
-            && input
-                .pointer
-                .interact_pos()
-                .is_some_and(|pos| conversation.contains(pos))
-    });
-    if let_go_of_the_words
-        && ui
-            .ctx()
-            .plugin::<egui::text_selection::LabelSelectionState>()
-            .lock()
-            .has_selection()
-    {
-        // Something is picked out, so letting go of the button is a copy. egui does it on the next frame,
-        // from its own selection — and the panel says so at once rather than waiting to be told: the count
-        // is filled in if the window answers the clipboard request, and the words are in there either way.
-        state.agent.wants_copy = true;
-        state.agent.wanting_copy_text = Some(std::time::Instant::now());
-        state.agent.copied = Some((0, std::time::Instant::now()));
-    }
     // A right-click is not a reason to lose the selection — nothing but a new drag, or a click that
     // picks nothing out, writes it. The reading itself happens *after* the conversation has been drawn
     // (below): it works from the line rectangles, and the frame before's are stale the moment a line

@@ -254,6 +254,223 @@ fn a_person_can_pick_out_their_own_words_in_the_conversation() {
     );
 }
 
+/// Collects the clipboard text a few frames after a gesture asks for a copy.
+fn copied_words(gui: &mut Gui) -> Option<String> {
+    let mut copied = None;
+    for _ in 0..4 {
+        gui.harness.step();
+        let commands: Vec<String> = gui
+            .harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        if !commands.is_empty() {
+            copied = commands.into_iter().next();
+            break;
+        }
+    }
+    copied
+}
+
+#[test]
+fn a_selection_is_copied_when_the_button_is_released_outside_the_panel() {
+    // The release may land anywhere: the selection was made in the conversation, and letting go is
+    // the copy. A drag that ends outside the panel must not lose the words it picked out.
+    let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+    gui.settle();
+    gui.app_mut()
+        .state
+        .agent
+        .transcript
+        .push(Line::Agent("Hello world from the panel".to_owned()));
+    gui.harness
+        .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+    gui.settle();
+
+    let words = gui
+        .harness
+        .query_by_label_contains("Hello world")
+        .expect("the answer is not on screen")
+        .rect();
+    let from = egui::pos2(words.left() + 2.0, words.center().y);
+    let inside = egui::pos2(words.left() + 40.0, words.center().y);
+    gui.harness.event(egui::Event::PointerMoved(from));
+    gui.harness.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    gui.harness.step();
+    gui.harness.event(egui::Event::PointerMoved(inside));
+    gui.harness.step();
+    let outside = egui::pos2(4.0, words.center().y);
+    gui.harness.event(egui::Event::PointerButton {
+        pos: outside,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    gui.harness.step();
+
+    let copied = copied_words(&mut gui).expect("nothing was copied on the release");
+    assert!(
+        "Hello world from the panel".contains(copied.trim()),
+        "the copy is not part of the answer: {copied:?}"
+    );
+}
+
+#[test]
+fn a_word_picked_out_by_a_double_click_is_copied_on_the_release() {
+    let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+    gui.settle();
+    gui.app_mut()
+        .state
+        .agent
+        .transcript
+        .push(Line::Agent("Hello world from the panel".to_owned()));
+    gui.harness
+        .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+    gui.settle();
+
+    let words = gui
+        .harness
+        .query_by_label_contains("Hello world")
+        .expect("the answer is not on screen")
+        .rect();
+    let at = egui::pos2(words.left() + 20.0, words.center().y);
+    for _ in 0..2 {
+        gui.harness.event(egui::Event::PointerMoved(at));
+        gui.harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        gui.harness.step();
+        gui.harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        gui.harness.step();
+    }
+
+    let copied = copied_words(&mut gui).expect("nothing was copied after the double click");
+    assert!(
+        "Hello world from the panel".contains(copied.trim()) && !copied.trim().is_empty(),
+        "the double-click copy is not part of the answer: {copied:?}"
+    );
+}
+
+#[test]
+fn a_selection_in_a_person_s_own_message_is_copied_when_the_button_comes_up() {
+    let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+    gui.settle();
+    let asked = "say the whole sentence please";
+    gui.app_mut()
+        .state
+        .agent
+        .transcript
+        .push(Line::You(asked.to_owned()));
+    gui.harness
+        .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+    gui.settle();
+
+    let row = gui
+        .harness
+        .query_by_label(asked)
+        .expect("the request is not on screen")
+        .rect();
+    let from = egui::pos2(row.left() + 6.0, row.center().y);
+    let to = egui::pos2(row.left() + 60.0, row.center().y);
+    gui.harness.event(egui::Event::PointerMoved(from));
+    gui.harness.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    gui.harness.step();
+    gui.harness.event(egui::Event::PointerMoved(to));
+    gui.harness.step();
+    gui.harness.event(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    gui.harness.step();
+
+    let copied = copied_words(&mut gui).expect("nothing was copied from the person's own words");
+    assert!(
+        asked.contains(copied.trim()) && !copied.trim().is_empty(),
+        "what was copied is not part of the request: {copied:?}"
+    );
+}
+
+#[test]
+fn a_selection_in_a_code_block_is_copied_when_the_button_comes_up() {
+    let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+    gui.settle();
+    gui.app_mut()
+        .state
+        .agent
+        .transcript
+        .push(Line::Agent("```text\nfn hello() {}\n```".to_owned()));
+    gui.harness
+        .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num0);
+    gui.settle();
+
+    let code = gui
+        .harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text)
+                if text.galley.job.text.contains("fn hello")
+                    && !text.galley.job.text.contains("```") =>
+            {
+                Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("the code block is not on screen");
+    let from = egui::pos2(code.left() + 2.0, code.center().y);
+    let to = egui::pos2(code.left() + 45.0, code.center().y);
+    gui.harness.event(egui::Event::PointerMoved(from));
+    gui.harness.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    gui.harness.step();
+    gui.harness.event(egui::Event::PointerMoved(to));
+    gui.harness.step();
+    gui.harness.event(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    gui.harness.step();
+
+    let copied = copied_words(&mut gui).expect("nothing was copied from the code block");
+    assert!(
+        "fn hello() {}".contains(copied.trim()) && !copied.trim().is_empty(),
+        "what was copied is not part of the code block: {copied:?}"
+    );
+}
+
 #[test]
 fn the_board_of_tabs_stands_one_point_inside_the_band_of_menus() {
     // The band of menus takes the whole width of the window and the board of tabs sits one point inside

@@ -442,6 +442,9 @@ pub struct AgentState {
     /// Set when the person asked to copy from the panel: the window turns the shortcut
     /// into the copy event egui's own text selection listens for.
     pub wants_copy: bool,
+    /// A primary press began inside the agent panel; its release copies whatever was selected,
+    /// wherever the pointer ended up.
+    pub press_in_panel: bool,
     /// Whose focus the copy took, so the caret a person was typing at can be given it back.
     pub refocus: Option<egui::Id>,
     /// The model asked for and not yet agreed to: what is asked again after a turn is acknowledged.
@@ -679,6 +682,7 @@ impl Default for AgentState {
             wants_focus: false,
             drawn_at: None,
             wants_copy: false,
+            press_in_panel: false,
             refocus: None,
             model_asked: None,
             repair: None,
@@ -1026,7 +1030,7 @@ impl AgentState {
         let over = ctx
             .input(|input| input.pointer.hover_pos())
             .is_some_and(|pos| rect.contains(pos));
-        if !over {
+        if !over && !crate::ui::agent::selection_exists(ctx) {
             return;
         }
         ctx.input_mut(|input| {
