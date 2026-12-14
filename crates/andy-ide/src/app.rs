@@ -3716,6 +3716,51 @@ mod frame_tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
+
+    #[test]
+    fn a_directory_born_after_the_watch_is_watched() {
+        // The project watch is shallow per directory now, so a new folder is
+        // added when the creation event arrives; a file inside it has to be
+        // reloaded like any other.
+        let project = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let mut app = App::with_config_dir(
+            config.path().to_path_buf(),
+            Some(project.path().to_path_buf()),
+            None,
+        );
+        // Let the background watch settle before a directory is born.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        app.state.poll_fs_events();
+        std::fs::create_dir_all(project.path().join("fresh")).unwrap();
+        std::fs::write(project.path().join("fresh/a.rs"), "one\n").unwrap();
+        // The creation event adds the watch over the new folder.
+        for _ in 0..20 {
+            app.state.poll_fs_events();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        app.state.open_file(std::path::Path::new("fresh/a.rs"));
+        std::fs::write(project.path().join("fresh/a.rs"), "two\n").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            app.state.poll_fs_events();
+            let text = app
+                .state
+                .buffers
+                .values()
+                .next()
+                .map(|buffer| buffer.text().to_owned())
+                .unwrap_or_default();
+            if text == "two\n" || std::time::Instant::now() > deadline {
+                assert_eq!(
+                    text, "two\n",
+                    "a file in a folder born later was not watched"
+                );
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
 }
 
 #[cfg(test)]

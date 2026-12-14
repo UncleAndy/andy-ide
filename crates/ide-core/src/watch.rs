@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use anyhow::{Context, Result};
+use ignore::WalkBuilder;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// Directories whose changes are never interesting: build output, the git
@@ -57,12 +58,13 @@ pub fn decide_external_change(is_dirty: bool) -> ExternalChange {
 /// The returned watcher must stay alive as long as the events are wanted:
 /// dropping it stops the watch.
 pub fn watch_project(root: &Path, tx: Sender<FsEvent>) -> Result<ProjectWatcher> {
+    let root_for_events = root.to_path_buf();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
         let Ok(event) = result else {
             return;
         };
         for path in event.paths {
-            if is_ignored(&path) {
+            if is_ignored_below(&root_for_events, &path) {
                 continue;
             }
             let event = match event.kind {
@@ -80,10 +82,52 @@ pub fn watch_project(root: &Path, tx: Sender<FsEvent>) -> Result<ProjectWatcher>
     })
     .context("cannot create a file watcher")?;
 
+    // A recursive notify watch walks every directory under the root, including
+    // `target`, `.git`, `.andy-ide` and whatever `.gitignore` excludes -- a
+    // repository with a build tree or a `node_modules` can spend seconds adding
+    // watches to folders whose events are dropped anyway. Walk the tree with the
+    // same ignore rules the file index uses and watch only the directories whose
+    // files the editor can care about. Each directory is watched shallowly; a
+    // directory created later is added by the application on its creation event
+    // (`watch_created_directory`).
     watcher
-        .watch(root, RecursiveMode::Recursive)
+        .watch(root, RecursiveMode::NonRecursive)
         .with_context(|| format!("cannot watch {}", root.display()))?;
+    let root_for_walk = root.to_path_buf();
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        .require_git(false)
+        .follow_links(false)
+        .filter_entry(move |entry| !is_ignored_below(&root_for_walk, entry.path()));
+    for item in builder.build() {
+        let Ok(entry) = item else {
+            continue;
+        };
+        if entry.depth() == 0 || !entry.file_type().is_some_and(|file| file.is_dir()) {
+            continue;
+        }
+        // A directory we cannot watch (permissions, a race with its removal) is
+        // skipped rather than losing the watch over the rest of the project.
+        let _ = watcher.watch(entry.path(), RecursiveMode::NonRecursive);
+    }
     Ok(watcher)
+}
+
+/// Watches a directory that was created after the project watch was set up.
+///
+/// The project watch adds a shallow watch to each directory rather than a
+/// recursive one over the whole tree, so a directory born later needs its
+/// subtree added explicitly. The application calls this on a creation event.
+pub fn watch_created_directory(watcher: &mut ProjectWatcher, path: &Path) -> Result<()> {
+    if !path.is_dir() || is_ignored(path) {
+        return Ok(());
+    }
+    watcher
+        .watch(path, RecursiveMode::Recursive)
+        .with_context(|| format!("cannot watch {}", path.display()))
 }
 
 /// Whether a path under an ignored directory should be dropped.
@@ -92,6 +136,20 @@ fn is_ignored(path: &Path) -> bool {
         let name = component.as_os_str().to_string_lossy();
         IGNORED.contains(&name.as_ref())
     })
+}
+
+/// The same rule, counted only from the project root down.
+///
+/// A project whose own path happens to contain a component named `target` is
+/// still a project; only a `target` inside it is build output.
+fn is_ignored_below(root: &Path, path: &Path) -> bool {
+    match path.strip_prefix(root) {
+        Ok(relative) => relative.components().any(|component| {
+            let name = component.as_os_str().to_string_lossy();
+            IGNORED.contains(&name.as_ref())
+        }),
+        Err(_) => is_ignored(path),
+    }
 }
 
 /// Watches one file that lives outside the project.

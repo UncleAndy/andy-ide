@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use ide_agents::Usage;
 use ide_core::lock::{Locked, ProjectLock};
 use ide_core::{
-    Config, ContextSpan, ExternalChange, FileIndex, FileIndexCache, FsEvent, Project, Recent, Tabs,
-    TreeOptions, Workspace, WorkspaceState, decide_external_change, watch_project,
+    Config, ContextSpan, ExternalChange, FileIndex, FileIndexCache, FsEvent, Project,
+    ProjectWatcher, Recent, Tabs, TreeOptions, Workspace, WorkspaceState, decide_external_change,
+    watch_created_directory, watch_project,
 };
 
 use crate::editor::EditorBuffer;
@@ -414,8 +415,13 @@ pub struct AppState {
     pub preview: crate::ui::preview::Preview,
     pub commonmark: egui_commonmark::CommonMarkCache,
     /// Keeps the watch alive; dropping it stops the events.
-    watcher: Option<ide_core::ProjectWatcher>,
+    watcher: Option<ProjectWatcher>,
     fs_events: Option<Receiver<FsEvent>>,
+    /// The watch being built on a worker thread for `root`, if one is.
+    watch_job: Option<(
+        PathBuf,
+        Receiver<std::result::Result<ProjectWatcher, String>>,
+    )>,
     next_buffer_id: usize,
     pub(crate) config_dir: PathBuf,
     /// `.andy-ide` of the open project, when it could be created.
@@ -521,6 +527,7 @@ impl AppState {
             search: crate::ui::search::Search::default(),
             watcher: None,
             fs_events: None,
+            watch_job: None,
             next_buffer_id: 1,
             config_dir,
             workspace: None,
@@ -918,13 +925,47 @@ impl AppState {
     }
 
     /// Watches the project tree so files changed behind the editor are noticed.
+    ///
+    /// Setting a watch up walks the project and asks the kernel for a watch per
+    /// directory, which on a large tree (a vendor folder, a build cache) can take
+    /// long enough to make the window look hung. The walk runs on its own thread;
+    /// the frame keeps drawing and the watch is installed when it is ready.
     fn start_watching(&mut self, root: &Path) {
+        self.watcher = None;
+        self.fs_events = None;
+        self.watch_job = None;
         let (sender, receiver) = std::sync::mpsc::channel();
-        match watch_project(root, sender) {
-            Ok(watcher) => {
-                self.watcher = Some(watcher);
-                self.fs_events = Some(receiver);
-            }
+        let (watcher_sender, watcher_receiver) = std::sync::mpsc::channel();
+        let setup_root = root.to_path_buf();
+        std::thread::spawn(move || {
+            let result = watch_project(&setup_root, sender).map_err(|error| format!("{error:#}"));
+            let _ = watcher_sender.send(result);
+        });
+        self.fs_events = Some(receiver);
+        self.watch_job = Some((root.to_path_buf(), watcher_receiver));
+    }
+
+    /// Takes the finished watch, if the worker has brought one for this project.
+    fn poll_watch_setup(&mut self) {
+        let Some((root, receiver)) = self.watch_job.as_ref() else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the watcher setup thread went away".to_owned()),
+        };
+        let root = root.clone();
+        self.watch_job = None;
+        let current = self
+            .project
+            .as_ref()
+            .map(|project| project.root().to_path_buf());
+        if current.as_deref() != Some(root.as_path()) {
+            return;
+        }
+        match result {
+            Ok(watcher) => self.watcher = Some(watcher),
             Err(error) => {
                 // Without a watcher the editor still works; it just will not
                 // notice changes made elsewhere.
@@ -937,6 +978,7 @@ impl AppState {
 
     /// Takes every change the watcher has seen since the last frame.
     pub fn poll_fs_events(&mut self) {
+        self.poll_watch_setup();
         let mut events = Vec::new();
         if let Some(receiver) = self.fs_events.as_ref() {
             loop {
@@ -947,6 +989,15 @@ impl AppState {
                         self.fs_events = None;
                         break;
                     }
+                }
+            }
+        }
+        if let Some(watcher) = self.watcher.as_mut() {
+            for event in &events {
+                if let FsEvent::Created(path) = event
+                    && path.is_dir()
+                {
+                    let _ = watch_created_directory(watcher, path);
                 }
             }
         }
@@ -1044,6 +1095,7 @@ impl AppState {
     pub fn pause_watching(&mut self) {
         self.watcher = None;
         self.fs_events = None;
+        self.watch_job = None;
     }
 
     /// Remembers the zoom of the whole interface, which egui changes itself on

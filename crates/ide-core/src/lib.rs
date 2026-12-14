@@ -21,8 +21,8 @@ pub use quickopen::{FileIndex, FileIndexCache, SearchHit};
 pub use session::{RECENT_LIMIT, Recent, Session, TabState};
 pub use tabs::{TabItem, Tabs};
 pub use watch::{
-    ExternalChange, FsEvent, ProjectWatcher, decide_external_change, watch_extra_file,
-    watch_project,
+    ExternalChange, FsEvent, ProjectWatcher, decide_external_change, watch_created_directory,
+    watch_extra_file, watch_project,
 };
 pub use workspace::{ContextSpan, WORKSPACE_DIR, Workspace, WorkspaceState};
 
