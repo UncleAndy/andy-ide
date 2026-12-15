@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] — 2026-12-15
+
+A feature release: the terminals now belong to the project they were opened in, keeping their panes,
+their output and their command history when the project is left and restored, while the shells
+themselves start fresh. Project switching and startup also stop blocking the window on large trees.
+
+### Terminal
+
+- Switching projects stops the shells of the project being left instead of leaving them running in
+  the background, and starts fresh shells in the root of the project being opened. The number of
+  panes, the active pane and its scroll position are remembered per project.
+- Each pane's output history — the full scrollback and screen, with SGR colours — is saved to the
+  project's `.andy-ide/terminals.json` and restored as scrollback above the new shell. A saved pane is
+  capped at 2 MiB; the oldest lines are dropped first. Closing a pane or the last terminal clears
+  what it had saved.
+- Command history is kept per project and per pane in `.andy-ide/terminals/history-<id>.history` and
+  handed to the shell through `HISTFILE`; typed commands are also recorded by the window so the
+  history survives leaving a project abruptly, not only a clean shell exit.
+- Closing the window and leaving a project stop their shell processes.
+
+### Performance and stability
+
+- The project file watcher is set up off the UI thread and skips ignored and git-ignored directories
+  (`.targets`, `target`, `tmp`, `.cache`, vendor submodules included), which removes the long UI
+  stalls when switching projects and speeds up startup on large workspaces.
+- Git status and history are read in the background, and Git status skips walking submodule working
+  trees (the same rule as `git status --ignore-submodules=dirty`): a repository with large vendor
+  submodules stays responsive.
+
+### Agent
+
+- Any selection in the agent conversation — an answer, a code block or the person's own message — is
+  copied when the mouse button is released, regardless of where the pointer ends up.
+
 ## [0.3.1] — 2026-12-13
 
 A maintenance release focused on making the window quieter and more predictable during everyday use.
@@ -228,6 +262,8 @@ what is not in it is listed at the end.
 - The macOS bundle is ad-hoc signed unless a Developer ID is in the repository's secrets, and not
   notarised unless a notary profile is too — the README says what that costs on first launch.
 
+[0.4.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.4.0
+[0.3.1]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.3.1
 [0.3.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.3.0
 [0.2.1]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.2.1
 [0.2.0]: https://github.com/UncleAndy/andy-ide/releases/tag/v0.2.0
