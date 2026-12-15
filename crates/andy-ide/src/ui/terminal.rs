@@ -5,13 +5,258 @@
 //! A terminal is not a text field — `Ctrl+C` is byte 3, arrows are escape sequences —
 //! so the mapping is a function of its own, tested without a window.
 
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
 use egui::{Key, Modifiers, Ui};
+use serde::{Deserialize, Serialize};
 
 use ide_term::Session;
 
 use crate::terminals::{PaneView, TerminalInfo, View};
 use ide_term::keys::{Direction, Input, Mods};
 use ide_term::mouse;
+
+/// The output a saved pane keeps: enough to scroll through a long build or a test run, bounded so
+/// a chatty program cannot make the project file grow without limit.
+const SAVED_OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
+/// The longest command line written to a pane's history file.
+const COMMAND_LIMIT: usize = 4096;
+/// When a pane's history file grows past this, its oldest half is dropped on the next command.
+const COMMAND_FILE_LIMIT: u64 = 512 * 1024;
+
+/// What a project keeps of its terminal between sessions.
+///
+/// One entry per pane: the output history as SGR-coloured text, plus which pane was in front and
+/// the next id. Command history lives beside it in the pane's own history file (see
+/// [`Terminal::history_file`]), the file the shell reads and writes through `HISTFILE`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedTerminals {
+    #[serde(default)]
+    pub panes: Vec<SavedPane>,
+    #[serde(default)]
+    pub active: usize,
+    #[serde(default)]
+    pub next_id: u64,
+}
+
+/// One pane as the project file keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPane {
+    pub id: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub view: usize,
+    #[serde(default)]
+    pub output: String,
+}
+
+/// What a person has typed on the current line, for the per-project command history.
+///
+/// The shell keeps its own history, but it does not write it when the window closes the shell on
+/// a project switch (bash saves on a clean exit, not on SIGHUP). Recording the entered lines here
+/// and appending them to the pane's history file keeps the history even when the process is
+/// stopped abruptly. A line edited through shell features unknown to this tracker (history recall,
+/// completion) is not written: the shell already has that command, and guessing at the edited
+/// form would put a wrong line into the file.
+#[derive(Default)]
+struct CommandLine {
+    bytes: Vec<u8>,
+    escape: Option<Vec<u8>>,
+    unknown: bool,
+    last_was_cr: bool,
+}
+
+impl CommandLine {
+    fn feed(&mut self, bytes: &[u8], history_file: Option<&Path>) {
+        for &byte in bytes {
+            if let Some(sequence) = self.escape.as_mut() {
+                sequence.push(byte);
+                let complete = match sequence.first() {
+                    Some(b'[') | Some(b'O') => sequence.len() > 1 && (0x40..=0x7e).contains(&byte),
+                    _ => true,
+                };
+                if complete || sequence.len() > 16 {
+                    let sequence = self.escape.take().unwrap_or_default();
+                    // Bracketed-paste wrappers are not edits of the line; pasted text is.
+                    let paste_marker = sequence == b"[200~" || sequence == b"[201~";
+                    if !paste_marker {
+                        self.unknown = true;
+                    }
+                }
+                continue;
+            }
+            match byte {
+                0x1b => self.escape = Some(Vec::new()),
+                b'\r' => {
+                    self.submit(history_file);
+                    self.last_was_cr = true;
+                }
+                b'\n' => {
+                    if self.last_was_cr {
+                        self.last_was_cr = false;
+                    } else {
+                        self.submit(history_file);
+                    }
+                }
+                0x7f | 0x08 => {
+                    self.pop_char();
+                    self.last_was_cr = false;
+                }
+                0x15 | 0x03 => {
+                    self.bytes.clear();
+                    self.unknown = false;
+                    self.last_was_cr = false;
+                }
+                0x17 => {
+                    self.pop_word();
+                    self.last_was_cr = false;
+                }
+                0x09 => {
+                    self.unknown = true;
+                    self.last_was_cr = false;
+                }
+                byte if byte < 0x20 => self.last_was_cr = false,
+                byte => {
+                    self.bytes.push(byte);
+                    self.last_was_cr = false;
+                }
+            }
+        }
+    }
+
+    fn submit(&mut self, history_file: Option<&Path>) {
+        let bytes = std::mem::take(&mut self.bytes);
+        let unknown = std::mem::replace(&mut self.unknown, false);
+        self.last_was_cr = false;
+        if unknown {
+            return;
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        let line = line.trim();
+        if line.is_empty() {
+            return;
+        }
+        let line: String = line.chars().take(COMMAND_LIMIT).collect();
+        if let Some(path) = history_file {
+            append_history(path, &line);
+        }
+    }
+
+    fn pop_char(&mut self) {
+        while let Some(byte) = self.bytes.pop() {
+            if byte & 0xc0 != 0x80 {
+                break;
+            }
+        }
+    }
+
+    fn pop_word(&mut self) {
+        while self.bytes.last().is_some_and(u8::is_ascii_whitespace) {
+            self.bytes.pop();
+        }
+        while self
+            .bytes
+            .last()
+            .is_some_and(|byte| !byte.is_ascii_whitespace())
+        {
+            self.bytes.pop();
+        }
+    }
+}
+
+/// Appends one entered command to a pane's per-project history file.
+fn append_history(path: &Path, line: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > COMMAND_FILE_LIMIT)
+        && let Ok(text) = std::fs::read_to_string(path)
+    {
+        let mut half = text.len() / 2;
+        while half < text.len() && !text.is_char_boundary(half) {
+            half += 1;
+        }
+        let start = text[half..]
+            .find('\n')
+            .map(|offset| half + offset + 1)
+            .unwrap_or(half);
+        let _ = std::fs::write(path, &text[start..]);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// Extra environment for a pane whose commands live in `history_file`.
+fn history_env(history_file: Option<&Path>) -> Vec<(String, String)> {
+    let Some(path) = history_file else {
+        return Vec::new();
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    vec![("HISTFILE".to_owned(), path.to_string_lossy().into_owned())]
+}
+
+/// Drops trailing blank rows from a snapshot and leaves one terminating newline.
+fn trim_output(raw: &str) -> String {
+    let mut lines: Vec<&str> = raw.split('\n').collect();
+    while lines.len() > 1 && plain_blank(lines.last().copied().unwrap_or_default()) {
+        lines.pop();
+    }
+    let mut output = lines.join("\n");
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output
+}
+
+/// Whether a snapshot row has no visible text, ignoring SGR escapes.
+fn plain_blank(line: &str) -> bool {
+    let mut bytes = line.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        if byte == 0x1b {
+            if bytes.peek() == Some(&b'[') {
+                bytes.next();
+                while let Some(&next) = bytes.peek() {
+                    bytes.next();
+                    if (0x40..=0x7e).contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if !byte.is_ascii_whitespace() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Keeps the newest part of a saved output under the byte limit.
+fn bounded_output(text: &str) -> String {
+    if text.len() <= SAVED_OUTPUT_LIMIT {
+        return text.to_owned();
+    }
+    let mut start = text.len() - SAVED_OUTPUT_LIMIT;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    if let Some(newline) = text[start..].find('\n') {
+        start += newline + 1;
+    }
+    let mut output = String::with_capacity(text.len() - start + 5);
+    output.push_str("\x1b[0m");
+    output.push_str(&text[start..]);
+    output
+}
 
 /// One session with everything that belongs to it alone.
 ///
@@ -24,6 +269,10 @@ struct Pane {
     id: u64,
     /// What the tab says.
     title: String,
+    /// Where this pane's commands are kept for the project, if the project has a directory.
+    history_file: Option<PathBuf>,
+    /// The current input line, for the per-project command history.
+    line: CommandLine,
     /// The text the user has picked out with the mouse, if any.
     selection: Option<Selection>,
     /// Whether a drag is in progress, so a moving pointer keeps extending it.
@@ -45,17 +294,25 @@ struct Pane {
 }
 
 impl Pane {
-    fn new(session: Session, id: u64, title: String) -> Self {
+    fn new(
+        session: Session,
+        id: u64,
+        title: String,
+        history_file: Option<PathBuf>,
+        view: usize,
+    ) -> Self {
         Self {
             session,
             id,
             title,
+            history_file,
+            line: CommandLine::default(),
             selection: None,
             dragging: false,
             anchor: None,
             mouse_cell: None,
             scroll_left: 0.0,
-            view: 0,
+            view,
         }
     }
 }
@@ -93,6 +350,12 @@ pub struct Terminal {
     /// for the application to notice that the keyboard must be handed back: a hidden
     /// terminal that keeps focus would swallow every keystroke of the editor.
     pub shown: bool,
+    /// Saved panes of the project waiting for the panel to be shown and the shell to start.
+    restored: Option<SavedTerminals>,
+    /// Whether this terminal has ever belonged to the current project: a project whose terminal
+    /// was never opened keeps no `terminals.json` at all, and a last pane closed by hand clears
+    /// the saved state rather than leaving a stale one behind.
+    engaged: bool,
     /// Where the panel was last drawn, for the tests that click it.
     pub shown_rect: Option<egui::Rect>,
     /// A link that was `Ctrl`-clicked this frame, for the application to act on.
@@ -177,7 +440,77 @@ impl Terminal {
             shown: false,
             shown_rect: None,
             link_clicked: None,
+            restored: None,
+            engaged: false,
         }
+    }
+
+    /// Where a pane's command history lives inside the project, if a project is open.
+    fn history_file(&self, id: u64) -> Option<PathBuf> {
+        self.cwd.as_ref().map(|root| {
+            root.join(".andy-ide")
+                .join("terminals")
+                .join(format!("history-{id}.history"))
+        })
+    }
+
+    /// Puts the saved panes of a project in place, to be started when the panel is first shown.
+    pub fn prepare_restore(&mut self, saved: SavedTerminals) {
+        if saved.panes.is_empty() {
+            self.restored = None;
+            return;
+        }
+        self.restored = Some(saved);
+        self.engaged = true;
+    }
+
+    /// Stops every shell and forgets the saved state; the next project starts clean.
+    ///
+    /// The saved state has already been written by the caller; this only releases the processes
+    /// and the memory of the project being left.
+    pub fn shutdown(&mut self) {
+        for mut pane in self.panes.drain(..) {
+            pane.session.kill();
+        }
+        self.active = 0;
+        self.error = None;
+        self.focused = false;
+        self.last_key_at = None;
+        self.shown = false;
+        self.restored = None;
+        self.engaged = false;
+    }
+
+    /// What the project keeps of the terminal, or `None` when it was never opened here.
+    pub fn snapshot_state(&self) -> Option<SavedTerminals> {
+        if let Some(restored) = self.restored.clone() {
+            return Some(restored);
+        }
+        if self.panes.is_empty() {
+            return self.engaged.then(|| SavedTerminals {
+                panes: Vec::new(),
+                active: 0,
+                next_id: self.next_id,
+            });
+        }
+        let panes = self
+            .panes
+            .iter()
+            .map(|pane| {
+                let output = trim_output(&pane.session.snapshot());
+                SavedPane {
+                    id: pane.id,
+                    title: pane.title.clone(),
+                    view: pane.view,
+                    output: bounded_output(&output),
+                }
+            })
+            .collect();
+        Some(SavedTerminals {
+            panes,
+            active: self.active,
+            next_id: self.next_id,
+        })
     }
 
     /// The session in front.
@@ -196,7 +529,51 @@ impl Terminal {
         }
         self.cols = cols.max(1);
         self.rows = rows.max(1);
+        if let Some(saved) = self.restored.take() {
+            self.start_restored(saved);
+            return;
+        }
         self.new_pane();
+    }
+
+    /// Starts the saved panes of a project: each gets the old output as scrollback above a fresh
+    /// shell in the project root, and the project's own command history file.
+    fn start_restored(&mut self, saved: SavedTerminals) {
+        self.engaged = true;
+        let mut highest = 0;
+        for pane in saved.panes {
+            let history_file = self.history_file(pane.id);
+            let env = history_env(history_file.as_deref());
+            match Session::shell_with(
+                Some(&self.shell),
+                self.scrollback,
+                self.cols,
+                self.rows,
+                self.cwd.as_deref(),
+                Some(&pane.output),
+                &env,
+            ) {
+                Ok(session) => {
+                    highest = highest.max(pane.id);
+                    self.panes.push(Pane::new(
+                        session,
+                        pane.id,
+                        pane.title,
+                        history_file,
+                        pane.view,
+                    ));
+                }
+                Err(error) => {
+                    self.panes.clear();
+                    self.error = Some(format!("{error:#}"));
+                    return;
+                }
+            }
+        }
+        self.active = saved.active.min(self.panes.len().saturating_sub(1));
+        self.next_id = saved.next_id.max(highest + 1).max(1);
+        self.renumber();
+        self.error = None;
     }
 
     /// Opens another session and puts it in front.
@@ -204,21 +581,27 @@ impl Terminal {
     /// A second shell is a second `Session`, not a second view of the first: it has
     /// its own process, its own screen and its own selection.
     pub fn new_pane(&mut self) {
-        match Session::shell_as(
+        let id = self.next_id;
+        let history_file = self.history_file(id);
+        let env = history_env(history_file.as_deref());
+        match Session::shell_with(
             Some(&self.shell),
             self.scrollback,
             self.cols,
             self.rows,
             self.cwd.as_deref(),
+            None,
+            &env,
         ) {
             Ok(session) => {
                 // Numbered from the start: the dock tab is called `Terminal`, and two
                 // things with one name cannot be told apart by the tests or the eye.
                 let title = String::new();
-                let id = self.next_id;
                 self.next_id += 1;
-                self.panes.push(Pane::new(session, id, title));
+                self.panes
+                    .push(Pane::new(session, id, title, history_file, 0));
                 self.active = self.panes.len() - 1;
+                self.engaged = true;
                 self.renumber();
                 self.error = None;
             }
@@ -234,6 +617,9 @@ impl Terminal {
         }
         let mut pane = self.panes.remove(index);
         pane.session.kill();
+        if let Some(path) = pane.history_file.as_ref() {
+            let _ = std::fs::remove_file(path);
+        }
         self.renumber();
         if self.active > index {
             self.active -= 1;
@@ -1177,7 +1563,10 @@ impl Terminal {
     /// Sends bytes to the shell in front, as typing does.
     pub fn write(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         match self.pane_mut() {
-            Some(pane) => pane.session.write(bytes),
+            Some(pane) => {
+                pane.line.feed(bytes, pane.history_file.as_deref());
+                pane.session.write(bytes)
+            }
             None => Ok(()),
         }
     }
@@ -1192,6 +1581,7 @@ impl Terminal {
         self.error = None;
         self.focused = false;
         self.last_key_at = None;
+        self.restored = None;
     }
 
     /// Whether the program in the terminal asked for the application cursor keys.
@@ -2360,5 +2750,91 @@ mod ipc {
             "an unknown method must be an error"
         );
         terminal.restart();
+    }
+
+    #[test]
+    fn a_saved_terminal_restores_its_panes_output_and_command_history() {
+        let project = tempfile::tempdir().unwrap();
+        let mut terminal = Terminal::new();
+        terminal.cwd = Some(project.path().to_path_buf());
+        terminal.shell = "sh".to_owned();
+        terminal.ensure_started(80, 24);
+        terminal.write(b"echo FIRST-SAVED\n").unwrap();
+        assert!(
+            wait_for(&terminal, "FIRST-SAVED"),
+            "the first shell said nothing"
+        );
+        terminal.new_pane();
+        terminal.write(b"echo SECOND-SAVED\n").unwrap();
+        assert!(
+            wait_for(&terminal, "SECOND-SAVED"),
+            "the second shell said nothing"
+        );
+
+        let saved = terminal
+            .snapshot_state()
+            .expect("a terminal with panes has state");
+        assert_eq!(saved.panes.len(), 2, "both panes are saved");
+        assert_eq!(saved.active, 1, "the active pane is remembered");
+        assert!(saved.panes[0].output.contains("FIRST-SAVED"));
+        assert!(saved.panes[1].output.contains("SECOND-SAVED"));
+        let first_history =
+            std::fs::read_to_string(project.path().join(".andy-ide/terminals/history-1.history"))
+                .expect("first pane history");
+        let second_history =
+            std::fs::read_to_string(project.path().join(".andy-ide/terminals/history-2.history"))
+                .expect("second pane history");
+        assert!(
+            first_history.contains("echo FIRST-SAVED"),
+            "{first_history:?}"
+        );
+        assert!(
+            second_history.contains("echo SECOND-SAVED"),
+            "{second_history:?}"
+        );
+        terminal.shutdown();
+
+        let mut restored = Terminal::new();
+        restored.cwd = Some(project.path().to_path_buf());
+        restored.shell = "sh".to_owned();
+        restored.prepare_restore(saved);
+        restored.ensure_started(80, 24);
+        assert_eq!(restored.pane_count(), 2, "both panes are restored");
+        assert_eq!(restored.active_pane(), 1, "the active pane is restored");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let first = restored.panes[0].session.full_contents();
+            let second = restored.panes[1].session.full_contents();
+            if (first.contains("FIRST-SAVED") && second.contains("SECOND-SAVED"))
+                || std::time::Instant::now() > deadline
+            {
+                assert!(first.contains("FIRST-SAVED"), "{first:?}");
+                assert!(second.contains("SECOND-SAVED"), "{second:?}");
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        restored.shutdown();
+    }
+
+    #[test]
+    fn bash_recalls_the_command_history_of_its_pane() {
+        let project = tempfile::tempdir().unwrap();
+        let history_dir = project.path().join(".andy-ide/terminals");
+        std::fs::create_dir_all(&history_dir).unwrap();
+        std::fs::write(history_dir.join("history-1.history"), "expr 40 + 2\n").unwrap();
+        let mut terminal = Terminal::new();
+        terminal.cwd = Some(project.path().to_path_buf());
+        terminal.shell = "bash".to_owned();
+        terminal.ensure_started(80, 24);
+        // The shell has to have read its history file before the arrow is sent.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        terminal.write(b"\x1b[A\r").unwrap();
+        assert!(
+            wait_for(&terminal, "42"),
+            "bash did not recall the pane's saved command: {}",
+            terminal.contents()
+        );
+        terminal.shutdown();
     }
 }

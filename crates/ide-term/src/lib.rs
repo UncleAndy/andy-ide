@@ -26,6 +26,13 @@ pub const SCROLLBACK: usize = 2000;
 /// How many entered lines are remembered for `tail_calls`.
 pub const INPUT_MARKS: usize = 200;
 
+/// What a new session is given besides its program and size.
+#[derive(Default)]
+struct Startup<'a> {
+    history: Option<&'a str>,
+    env: &'a [(String, String)],
+}
+
 /// One terminal session: a child process, its pty and the screen it painted.
 /// Something to tell when the screen has changed.
 ///
@@ -91,6 +98,33 @@ impl Session {
         rows: u16,
         scrollback: usize,
     ) -> Result<Self> {
+        Self::start(
+            program,
+            args,
+            cwd,
+            cols,
+            rows,
+            scrollback,
+            Startup::default(),
+        )
+    }
+
+    /// Starts a program with a saved screen history and extra environment variables.
+    ///
+    /// A saved history is the basic formatted output of the previous session, which contains only
+    /// text, newlines and SGR colour sequences. It is fed to the screen before the program starts
+    /// so the old output is ordinary scrollback above the new session and a new prompt lands at the
+    /// bottom; a terminal does not keep the program that produced it.
+    fn start(
+        program: &str,
+        args: &[String],
+        cwd: Option<&std::path::Path>,
+        cols: u16,
+        rows: u16,
+        scrollback: usize,
+        startup: Startup<'_>,
+    ) -> Result<Self> {
+        let Startup { history, env } = startup;
         let size = PtySize {
             rows: rows.max(1),
             cols: cols.max(1),
@@ -110,6 +144,26 @@ impl Session {
         // A shell that thinks it is in a login session on an unknown host prints a
         // banner per tab; the editor is the terminal here.
         command.env("TERM_PROGRAM", "andy-ide");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+
+        let rows = std::num::NonZeroU16::new(size.rows).unwrap_or(std::num::NonZeroU16::MIN);
+        let cols = std::num::NonZeroU16::new(size.cols).unwrap_or(std::num::NonZeroU16::MIN);
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+            rows,
+            cols,
+            scrollback.max(1),
+        )));
+        if let Some(history) = history {
+            // `contents_formatted_basic` separates rows with a bare newline; replaying that into a
+            // terminal parser moves down without returning to column zero, so put the carriage
+            // return back before the old output is laid down.
+            let history = history.replace('\n', "\r\n");
+            let mut parser = parser.lock().unwrap_or_else(|poison| poison.into_inner());
+            parser.process(history.as_bytes());
+            parser.process(b"\x1b[0m");
+        }
 
         let child = pty
             .slave
@@ -127,14 +181,6 @@ impl Session {
             .master
             .take_writer()
             .context("cannot write to the terminal")?;
-
-        let rows = std::num::NonZeroU16::new(size.rows).unwrap_or(std::num::NonZeroU16::MIN);
-        let cols = std::num::NonZeroU16::new(size.cols).unwrap_or(std::num::NonZeroU16::MIN);
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(
-            rows,
-            cols,
-            scrollback.max(1),
-        )));
         let alive = Arc::new(AtomicBool::new(true));
         let watcher: Arc<Mutex<Option<Change>>> = Arc::new(Mutex::new(None));
         {
@@ -209,6 +255,23 @@ impl Session {
         rows: u16,
         cwd: Option<&std::path::Path>,
     ) -> Result<Self> {
+        Self::shell_with(program, scrollback, cols, rows, cwd, None, &[])
+    }
+
+    /// Starts the shell with a saved output history and extra environment variables.
+    ///
+    /// The history is laid down as scrollback before the shell writes its prompt; the shell itself
+    /// starts fresh in `cwd`. `env` is handed to the shell unchanged — the application uses it for
+    /// a per-project `HISTFILE` so the shell's own history belongs to the terminal it was typed in.
+    pub fn shell_with(
+        program: Option<&str>,
+        scrollback: usize,
+        cols: u16,
+        rows: u16,
+        cwd: Option<&std::path::Path>,
+        history: Option<&str>,
+        env: &[(String, String)],
+    ) -> Result<Self> {
         let named = program.map(str::trim).filter(|name| !name.is_empty());
         // The sandbox this was written in has no `/bin/sh` at all, so the shell is looked
         // for rather than assumed; a bare name goes through `PATH`.
@@ -229,7 +292,15 @@ impl Session {
                 "sh".to_owned()
             }),
         };
-        let mut session = Self::spawn_with(&shell, &[], cwd, cols, rows, scrollback)?;
+        let mut session = Self::start(
+            &shell,
+            &[],
+            cwd,
+            cols,
+            rows,
+            scrollback,
+            Startup { history, env },
+        )?;
         // Interactive and colourful, the way a person expects a terminal tab to open.
         session.write(b"")?;
         Ok(session)
@@ -394,6 +465,14 @@ impl Session {
         self.screen_view().full_contents()
     }
 
+    /// The whole scrollback and screen as printable text with SGR colour codes.
+    ///
+    /// Suitable for `Session::shell_with` as a saved history: it contains no cursor moves or
+    /// alternate-screen modes, so replaying it can only fill the screen with the old output.
+    pub fn snapshot(&self) -> String {
+        self.screen_view().snapshot()
+    }
+
     /// The last `n` lines of everything the terminal keeps.
     pub fn tail_lines(&self, n: usize) -> String {
         self.screen_view().tail_lines(n)
@@ -432,6 +511,25 @@ impl Session {
 
 /// Reading the screen without the window: the same text the window would draw.
 impl ScreenView {
+    /// The whole scrollback and screen as text with SGR colour codes, row by row.
+    ///
+    /// `contents_formatted_basic` with the full range walks the scrollback and the visible rows
+    /// with only SGR escapes and newlines between rows, which is what makes a snapshot safe to
+    /// replay into a fresh parser without restoring terminal modes from the old program.
+    pub fn snapshot(&self) -> String {
+        let parser = self
+            .parser
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut output = String::new();
+        let mut state = vt100::capture::BasicFormattedCaptureState::new();
+        let _ = parser.screen().write_contents_formatted_basic(
+            &mut output,
+            vt100::capture::BasicFormattedCaptureRange::Full(&mut state),
+        );
+        output
+    }
+
     /// Everything the terminal keeps: the whole scrollback plus the live screen,
     /// lines joined by `\n` and trailing blanks cut.
     ///

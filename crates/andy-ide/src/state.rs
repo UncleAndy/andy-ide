@@ -876,6 +876,11 @@ impl AppState {
                 if !self.adopt_lock(&canonical) {
                     return;
                 }
+                // The project being left keeps its terminal output and command history before
+                // its shells are stopped; its terminal belongs to it, not to the project opened
+                // next.
+                self.save_terminals();
+                self.terminal.shutdown();
                 // A shell opened from here belongs to this project: the terminal runs
                 // `ls`, `git status` and builds, all of which answer about a directory.
                 self.terminal.cwd = Some(canonical.clone());
@@ -916,6 +921,7 @@ impl AppState {
                 self.tabs = Tabs::new();
                 self.buffers.clear();
                 self.start_watching(&canonical.clone());
+                self.restore_terminals();
                 self.restore_tabs();
             }
             Err(error) => {
@@ -2114,6 +2120,34 @@ impl AppState {
         self.hidden.retain(|hidden| *hidden != tab);
         if self.hidden.len() != was_hidden {
             self.status = format!("{} back on screen", tab.title());
+        }
+    }
+
+    /// Writes the current project's terminal output and pane layout to `.andy-ide/terminals.json`.
+    ///
+    /// Called before a project is left and when the window closes. A project whose terminal was
+    /// never opened writes nothing; a project whose last terminal was closed by hand writes an
+    /// empty state, which clears the saved panes.
+    pub fn save_terminals(&mut self) {
+        let Some(saved) = self.terminal.snapshot_state() else {
+            return;
+        };
+        let result = self
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.write("terminals.json", &saved));
+        if let Some(Err(error)) = result {
+            self.status = format!("cannot save terminals: {error}");
+        }
+    }
+
+    /// Loads the project's saved terminal panes; the shells start when the panel is next shown.
+    pub fn restore_terminals(&mut self) {
+        let saved = self.workspace.as_ref().and_then(|workspace| {
+            workspace.read::<crate::ui::terminal::SavedTerminals>("terminals.json")
+        });
+        if let Some(saved) = saved {
+            self.terminal.prepare_restore(saved);
         }
     }
 
@@ -3600,6 +3634,71 @@ mod tests {
             state.poll_index();
         }
         (dir, state)
+    }
+
+    #[test]
+    fn switching_projects_keeps_each_projects_terminals() {
+        let config = tempfile::tempdir().unwrap();
+        let old = tempfile::tempdir().unwrap();
+        let new = tempfile::tempdir().unwrap();
+        let mut state = AppState::with_config_dir(
+            config.path().to_path_buf(),
+            Some(old.path().to_path_buf()),
+            None,
+        );
+        state.terminal.shell = "sh".to_owned();
+        state.terminal.ensure_started(80, 24);
+        state.terminal.write(b"echo OLD-PROJECT-MARK\n").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !state.terminal.contents().contains("OLD-PROJECT-MARK") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the old shell said nothing"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        state.open_project(new.path());
+        assert_eq!(state.terminal.pane_count(), 0, "old shells are stopped");
+        assert!(
+            !new.path().join(".andy-ide/terminals.json").exists(),
+            "the new project has no terminals yet"
+        );
+        let saved: crate::ui::terminal::SavedTerminals = serde_json::from_str(
+            &std::fs::read_to_string(old.path().join(".andy-ide/terminals.json"))
+                .expect("old project saved its terminal"),
+        )
+        .expect("saved terminal is valid json");
+        assert!(saved.panes[0].output.contains("OLD-PROJECT-MARK"));
+
+        state.terminal.ensure_started(80, 24);
+        state.terminal.write(b"echo NEW-PROJECT-MARK\n").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !state.terminal.contents().contains("NEW-PROJECT-MARK") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the new shell said nothing"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        state.open_project(old.path());
+        assert_eq!(state.terminal.pane_count(), 0, "the new shell is stopped");
+        state.terminal.ensure_started(80, 24);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let answer = state
+                .terminal
+                .answer_ipc("tail_lines", &serde_json::json!({ "lines": 200 }))
+                .expect("tail_lines");
+            let text = answer["text"].as_str().unwrap_or_default();
+            if text.contains("OLD-PROJECT-MARK") || std::time::Instant::now() > deadline {
+                assert!(text.contains("OLD-PROJECT-MARK"), "{text:?}");
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        state.terminal.shutdown();
     }
 
     #[test]

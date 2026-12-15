@@ -161,6 +161,15 @@ impl App {
     }
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        // A window that goes away stops its shells and keeps the terminal output of the project
+        // it was showing; the pane snapshots are written before the processes are stopped.
+        self.state.save_terminals();
+        self.state.terminal.shutdown();
+    }
+}
+
 /// The panels a project starts without.
 ///
 /// The diff and the history are windows onto the repository the Git panel already shows, and the
@@ -662,6 +671,7 @@ impl App {
         // The last zoom of the session must not wait for the next launch.
         if closing {
             self.state.flush_zoom();
+            self.state.save_terminals();
         }
         // Serializing the dock on every frame costs more than it is worth;
         // layouts change when the user drags a split, not sixty times a second.
