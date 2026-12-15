@@ -199,14 +199,17 @@ jobs:
 
   macos:
     needs: [version, test]
-    # An Apple-silicon runner builds both architectures: the second one through its own SDK, which is
-    # what a cross-build for `x86_64-apple-darwin` needs.
+    # Either macOS runner builds both architectures: `rustup target add aarch64-apple-darwin` plus the
+    # SDK lets an Intel runner cross-build the arm64 slice too, and `lipo` joins them. The Intel pool is
+    # used because the arm64 macOS pool is the one GitHub warns about capacity queues on; a job that
+    # cannot acquire a runner is cancelled after 15 minutes without running a single step (seen on
+    # 0.4.0), while the Intel runner is a separate pool with more memory.
     #
     # One unavailable runner must not cancel the whole release: on 0.3.0 the macos job never started
     # ("The configuration 'macos-14-arm64-us-default' is not supported"), publish was skipped by `needs`,
-    # and four finished platforms were thrown away. `macos-26` is the current label; the line below keeps a
-    # future runner outage to a missing macOS archive instead of a missing release.
-    runs-on: macos-26
+    # and four finished platforms were thrown away. The line below keeps a future runner outage to a
+    # missing macOS archive instead of a missing release.
+    runs-on: macos-26-intel
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -307,6 +310,9 @@ jobs:
           # be an error, and the tag it belongs to must not be moved.
           if gh release view "$tag" > /dev/null 2>&1; then
             gh release upload "$tag" release/* --clobber
+            # A draft created by an earlier run keeps its old body otherwise: refresh title and notes
+            # so a re-run after a late fix carries the current release notes as well as new binaries.
+            gh release edit "$tag" --title "andy-ide $tag" --notes-file notes.md
           else
             args=(--title "andy-ide $tag" --notes-file notes.md)
             if [ "$DRAFT" = "true" ]; then args+=(--draft); fi
