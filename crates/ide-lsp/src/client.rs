@@ -439,7 +439,12 @@ impl LspSession {
                         }
                     }
                 },
-                "workspace": { "workspaceFolders": true }
+                "workspace": { "workspaceFolders": true },
+                // rust-analyzer only sends `experimental/serverStatus` — the notification that says
+                // whether it is still indexing the workspace — when the client advertises that it
+                // understands it. Without the notification the status line has nothing to wait for
+                // and says "processing" until the first question is answered.
+                "experimental": { "serverStatusNotification": true }
             }
         });
         let result = process
@@ -708,14 +713,31 @@ impl LspSession {
         Ok(serde_json::from_value(result).unwrap_or_default())
     }
 
+    /// Diagnostics and server status the server sent since the last call.
+    ///
+    /// `quiescent` is the last `experimental/serverStatus` answer, if the server sent one: `false`
+    /// means it is still indexing, `true` means it has finished loading the workspace. Both kinds
+    /// of notification share one queue, so they are read together and never swallow each other.
+    pub fn drain_events(&self) -> (Vec<PublishDiagnosticsParams>, Option<bool>) {
+        let mut diagnostics = Vec::new();
+        let mut quiescent = None;
+        for (method, params) in self.process.drain_notifications() {
+            if method == "textDocument/publishDiagnostics" {
+                if let Some(params) = params
+                    && let Ok(published) = serde_json::from_value(params)
+                {
+                    diagnostics.push(published);
+                }
+            } else if let Some(status) = server_quiescent(&method, params.as_ref()) {
+                quiescent = Some(status);
+            }
+        }
+        (diagnostics, quiescent)
+    }
+
     /// Diagnostics the server published since the last call.
     pub fn drain_diagnostics(&self) -> Vec<PublishDiagnosticsParams> {
-        self.process
-            .drain_notifications()
-            .into_iter()
-            .filter(|(method, _)| method == "textDocument/publishDiagnostics")
-            .filter_map(|(_, params)| serde_json::from_value(params?).ok())
-            .collect()
+        self.drain_events().0
     }
 
     /// Asks the server to stop; safe to call twice.
@@ -783,10 +805,46 @@ fn definition_locations(result: Value) -> Vec<Location> {
     Vec::new()
 }
 
+/// Whether a notification is rust-analyzer's server status, and whether it is quiet now.
+fn server_quiescent(method: &str, params: Option<&Value>) -> Option<bool> {
+    if method != "experimental/serverStatus" {
+        return None;
+    }
+    params
+        .and_then(|params| params.get("quiescent"))
+        .and_then(Value::as_bool)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lsp_types::{Range, Uri};
+
+    #[test]
+    fn server_status_says_when_the_analyzer_is_quiet() {
+        assert_eq!(
+            server_quiescent(
+                "experimental/serverStatus",
+                Some(&json!({ "health": "ok", "quiescent": true }))
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            server_quiescent(
+                "experimental/serverStatus",
+                Some(&json!({ "health": "ok", "quiescent": false }))
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            server_quiescent("experimental/serverStatus", Some(&json!({}))),
+            None
+        );
+        assert_eq!(
+            server_quiescent("textDocument/publishDiagnostics", Some(&json!({}))),
+            None
+        );
+    }
 
     fn location(line: u32) -> Value {
         json!({

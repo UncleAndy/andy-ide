@@ -1976,8 +1976,13 @@ impl AppState {
             // file.
             self.focus_tab(active);
         }
-        if !self.tabs.is_empty() {
-            self.status = format!("{} tabs restored", self.tabs.len());
+        // The status line names the file in front, the way opening it would: a count of restored
+        // tabs says nothing about the project and then stayed on the line until the next action.
+        if let Some(name) = self
+            .active_buffer()
+            .map(|buffer| display_name(&buffer.path))
+        {
+            self.status = name;
         }
     }
 
@@ -3787,7 +3792,7 @@ mod workspace_tests {
             reopened.stored_layout().as_deref(),
             Some("{\"layout\":true}")
         );
-        assert_eq!(reopened.status, "2 tabs restored");
+        assert_eq!(reopened.status, "README.md");
         wait_for_index(&mut reopened);
     }
 

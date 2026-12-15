@@ -444,6 +444,12 @@ fn work(
     // empty answer may only mean it is still indexing, not that the symbol has no
     // definition.
     let mut warm = false;
+    // Whether the "processing" line has already been taken down. The server can say it is quiet
+    // (rust-analyzer sends `experimental/serverStatus`), or a server that does not report status
+    // simply stops making the window claim a wait after its handshake.
+    let mut announced_ready = false;
+    let mut status_known = false;
+    let started = Instant::now();
 
     loop {
         if stopping.load(Ordering::Relaxed) {
@@ -457,7 +463,8 @@ fn work(
                     // answers `initialize` in milliseconds and then indexes for ten seconds, during which it
                     // has nothing to say. Said here, the panel stops claiming it is waiting exactly when the
                     // hints begin to answer, and not a moment before.
-                    if !was_warm && warm {
+                    if !was_warm && warm && !announced_ready {
+                        announced_ready = true;
                         let _ = outcomes.send(Outcome::Ready);
                     }
                     if outcomes.send(outcome).is_err() {
@@ -468,8 +475,23 @@ fn work(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        // Diagnostics arrive as notifications; they have no job of their own.
-        for published in session.drain_diagnostics() {
+        // Diagnostics arrive as notifications; they have no job of their own. Server status shares
+        // the queue: a server that reports it is quiet ends the wait even when nobody has asked a
+        // question yet.
+        let (diagnostics, quiescent) = session.drain_events();
+        if let Some(quiescent) = quiescent {
+            status_known = true;
+            if quiescent && !announced_ready {
+                announced_ready = true;
+                let _ = outcomes.send(Outcome::Ready);
+            }
+        } else if !status_known && !announced_ready && started.elapsed() >= Duration::from_secs(2) {
+            // A server that does not send server status gets the indicator taken down once the
+            // handshake is old; it must not say "processing" forever until someone hovers.
+            announced_ready = true;
+            let _ = outcomes.send(Outcome::Ready);
+        }
+        for published in diagnostics {
             let Some(path) = uri_to_path(&published.uri) else {
                 continue;
             };

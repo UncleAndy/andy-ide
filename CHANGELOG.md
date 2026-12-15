@@ -33,6 +33,14 @@ themselves start fresh. Project switching and startup also stop blocking the win
   trees (the same rule as `git status --ignore-submodules=dirty`): a repository with large vendor
   submodules stays responsive.
 
+### Status bar
+
+- Restoring a project no longer leaves `N tabs restored` on the line: the status line names the
+  active file instead.
+- The language server's `processing` indicator now disappears when the server reports itself
+  quiescent (rust-analyzer's `experimental/serverStatus`) or shortly after its handshake when it
+  reports no status at all, instead of staying until the first hover or jump.
+
 ### Agent
 
 - Any selection in the agent conversation — an answer, a code block or the person's own message — is

@@ -4158,6 +4158,48 @@ mod server_warming_tests {
     }
 
     #[test]
+    fn the_status_line_stops_waiting_without_any_question_being_asked() {
+        // A server that is started by opening a file used to leave "processing" on the line until
+        // the first hover or jump: nobody asked a question, so the first answer that used to clear
+        // the line never came. The server's own quiet status (or its handshake growing old) must
+        // take the line down while the person is only reading.
+        let _alone = crate::test_serial::one_server();
+        let _queue = crate::app::REAL_SERVER
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(server) = ide_lsp::server_for(std::path::Path::new("src/main.rs")) else {
+            println!("no server is known for Rust: the check was skipped");
+            return;
+        };
+        if !ide_lsp::is_installed(server) {
+            println!("{} is not installed: the check was skipped", server.name);
+            return;
+        }
+        let (project, config) = crate_with_source("fn main() {}\n");
+        let mut app = App::with_config_dir(
+            config.path().to_path_buf(),
+            Some(project.path().to_path_buf()),
+            None,
+        );
+        app.state.open_file(std::path::Path::new("src/main.rs"));
+        assert!(
+            app.state.lsp_status.starts_with(server.name),
+            "the loader did not say what is being waited for: {:?}",
+            app.state.lsp_status
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !app.state.lsp_status.is_empty() && std::time::Instant::now() < deadline {
+            app.state.poll_lsp();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            app.state.lsp_status.is_empty(),
+            "the status line said {:?} without any question being asked",
+            app.state.lsp_status
+        );
+    }
+
+    #[test]
     fn loading_a_file_warms_its_server_and_the_status_line_then_goes_quiet() {
         // The server is warmed the moment the file is loaded and its language is recognized — not when the
         // page is drawn and not at the first question: the waiting belongs behind the reading. And once the
