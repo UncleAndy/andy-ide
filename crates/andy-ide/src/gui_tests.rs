@@ -7659,8 +7659,17 @@ mod the_language_server {
             .to_path_buf();
         gui.app_mut().state.lsp = Some(a_broken_server(&root));
         gui.app_mut().state.lsp_status = format!("stand-in{}", crate::state::PROCESSING);
-        gui.settle();
-        gui.settle();
+        // The worker reports its exit on a thread of its own: two frames are enough on a quiet
+        // machine and not enough on a loaded CI runner. Wait for the event, not for a frame count.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while gui.app().state.lsp.is_some() && std::time::Instant::now() < deadline {
+            gui.settle();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            gui.app().state.lsp.is_none(),
+            "the broken server was never noticed"
+        );
         assert!(gui.app().state.recovery.waiting());
 
         // The wait the window asked for, and then the frame it asks on.
