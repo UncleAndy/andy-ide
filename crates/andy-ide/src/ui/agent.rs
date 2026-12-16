@@ -1465,6 +1465,7 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
     const WRAP_LEAST: f32 = 120.0;
 
     let lines = state.agent.transcript.clone();
+    let times = state.agent.transcript_times.clone();
     // What the rows below the conversation took last frame, and a line's worth more: the field
     // grows a line at a time, and the room for that line has to be given up on the frame it is
     // typed, not the one after it.
@@ -1507,6 +1508,7 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                 // the one on screen.
                 ui.style_mut().interaction.selectable_labels = true;
                 for (index, line) in lines.iter().enumerate() {
+                    let at = times.get(index).map(String::as_str).unwrap_or("");
                     let _ = ui.allocate_ui(egui::vec2(ui.available_width(), 0.0), |ui| {
                         match line {
                             Line::You(text) => {
@@ -1522,6 +1524,7 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                     .inner_margin(egui::Margin::symmetric(8, 5))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
+                                        time_label(ui, at);
                                         super::markdown::bold_label_in(
                                             ui,
                                             text,
@@ -1534,6 +1537,10 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                             Line::Agent(text) => {
                                 ui.horizontal(|ui| {
                                     ui.strong("Agent");
+                                    if !at.is_empty() {
+                                        ui.add_space(6.0);
+                                        time_label(ui, at);
+                                    }
                                 });
                                 // An id of its own per answer, from its place in the conversation:
                                 // several answers share the panel's ui, and a Grid under a shared
@@ -1575,6 +1582,7 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                 }
                             }
                             Line::Image(image) => {
+                                time_label(ui, at);
                                 draw_image_line(ui, state, image, wrap);
                             }
                             Line::Thinking(thought) => {
@@ -1584,7 +1592,12 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                 // every chunk — two blocks on one id is what egui draws its warning
                                 // box over (red frames over the transcript after a session is
                                 // restored, and a box that flickers while an answer streams).
-                                egui::CollapsingHeader::new("Thinking…")
+                                let title = if at.is_empty() {
+                                    "Thinking…".to_owned()
+                                } else {
+                                    format!("Thinking…  {at}")
+                                };
+                                egui::CollapsingHeader::new(title)
                                     .id_salt(("thinking", index))
                                     .default_open(false)
                                     .show(ui, |ui| {
@@ -1592,12 +1605,22 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                     });
                             }
                             Line::Tool(text) => {
-                                chrome(ui, egui::RichText::new(format!("  ↳ {text}")).weak());
+                                let line = if at.is_empty() {
+                                    format!("  ↳ {text}")
+                                } else {
+                                    format!("  {at}  ↳ {text}")
+                                };
+                                chrome(ui, egui::RichText::new(line).weak());
                             }
                             Line::Note(text) => {
+                                let line = if at.is_empty() {
+                                    text.clone()
+                                } else {
+                                    format!("{at}  {text}")
+                                };
                                 chrome(
                                     ui,
-                                    egui::RichText::new(text.as_str())
+                                    egui::RichText::new(line)
                                         .color(egui::Color32::from_rgb(200, 120, 90)),
                                 );
                             }
@@ -1605,7 +1628,12 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                 // A service row of the conversation: the weak aside the panel gives
                                 // the business of the agent, with the kind of the row under the
                                 // pointer. Never a block, because it is not the words of the person.
-                                chrome(ui, egui::RichText::new(format!("  ↳ {text}")).weak())
+                                let line = if at.is_empty() {
+                                    format!("  ↳ {text}")
+                                } else {
+                                    format!("  {at}  ↳ {text}")
+                                };
+                                chrome(ui, egui::RichText::new(line).weak())
                                     .on_hover_text(format!("service row: {kind}"));
                             }
                         }
@@ -2058,6 +2086,16 @@ fn save_form(ui: &mut Ui, state: &mut AppState) {
         state.agent.save_form_rect = None;
     } else {
         state.agent.save_form = Some(form);
+    }
+}
+
+/// The local clock time beside a transcript row, small and weak; nothing when a line arrived
+/// without a stamp (a line put there by a test that bypasses the conversation's own intake).
+fn time_label(ui: &mut Ui, at: &str) {
+    if !at.is_empty() {
+        ui.add(egui::Label::new(
+            egui::RichText::new(at).weak().monospace().size(11.0),
+        ));
     }
 }
 

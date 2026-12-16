@@ -217,6 +217,17 @@ fn service_line(text: &str) -> Option<(&'static str, String)> {
     Some((kind, line(text)))
 }
 
+/// The local wall clock as a transcript line shows it: `hh:mm`.
+///
+/// Kept as a string on arrival rather than formatted from the system zone on every frame: a line
+/// said at 14:05 keeps saying 14:05 even if the machine's time zone is changed while the window is open.
+fn local_time() -> String {
+    jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::system())
+        .strftime("%H:%M")
+        .to_string()
+}
+
 /// A length of time, as a person counts it: `1:12`, or `1:02:03` past the hour.
 fn clock(took: Duration) -> String {
     let seconds = took.as_secs();
@@ -414,6 +425,11 @@ pub struct AgentState {
     pub chosen: Option<String>,
     /// What has been said so far.
     pub transcript: Vec<Line>,
+    /// When each line of `transcript` arrived, as the local clock `hh:mm`.
+    ///
+    /// Kept beside the lines rather than inside [`Line`] so the many exhaustive matches on the
+    /// conversation's content stay about content, while every arriving line still carries its time.
+    pub transcript_times: Vec<String>,
     /// The images of those lines: one cache per transcript, decoded once by content and dropped
     /// with the conversation (ARCH D4). The panel constructs it with
     /// [`crate::images::TranscriptImages::new`]; a host that pumps its own worker installs
@@ -671,6 +687,7 @@ impl Default for AgentState {
             mcp: None,
             chosen: None,
             transcript: Vec::new(),
+            transcript_times: Vec::new(),
             images: TranscriptImages::new(),
             save_form: None,
             save_form_rect: None,
@@ -773,6 +790,16 @@ fn words_of<'a>(mut options: impl Iterator<Item = (&'a str, &'a str)>, value: &s
 }
 
 impl AgentState {
+    /// Records a line in the conversation, with the local clock time it arrived.
+    ///
+    /// Every path that puts a line into the conversation goes through here so the time vector
+    /// stays the same length as `transcript`; replacing a line in place (the compaction row)
+    /// keeps its first time, because it is the same event still being reported.
+    pub(crate) fn push_line(&mut self, line: Line) {
+        self.transcript.push(line);
+        self.transcript_times.push(local_time());
+    }
+
     /// Points the panel at a project, reading its `agents.toml`.
     ///
     /// The worker is left alone when the root has not changed: a conversation survives
@@ -786,6 +813,7 @@ impl AgentState {
         self.stop();
         self.chosen = None;
         self.transcript.clear();
+        self.transcript_times.clear();
         self.images.clear();
         self.save_form = None;
         self.save_form_rect = None;
@@ -1123,7 +1151,7 @@ impl AgentState {
         // without a mark of where it ends, and the load's own answer is not always the last
         // thing a panel hears before this message. The acting person is the mark.
         self.agent_line_open = false;
-        self.transcript.push(Line::You(text));
+        self.push_line(Line::You(text));
         self.input.clear();
         self.busy = true;
         self.started = Some(Instant::now());
@@ -1150,7 +1178,7 @@ impl AgentState {
         // in the conversation, where the answer it ended is, and says both halves of what the
         // request does — the turn is cancelled and the command the turn was running with it. It
         // is the panel's own account, not a message: nothing of it reaches the agent (`Line::Note`).
-        self.transcript.push(Line::Note(
+        self.push_line(Line::Note(
             "answer stopped, and the command it was running".to_owned(),
         ));
     }
@@ -1340,7 +1368,7 @@ impl AgentState {
                 Some(row) if row < self.transcript.len() => {
                     self.transcript[row] = Line::Note(ended.to_owned());
                 }
-                _ => self.transcript.push(Line::Note(ended.to_owned())),
+                _ => self.push_line(Line::Note(ended.to_owned())),
             }
             self.compaction_began = None;
         } else {
@@ -1350,7 +1378,7 @@ impl AgentState {
                 .compaction_row
                 .is_none_or(|row| row >= self.transcript.len())
             {
-                self.transcript.push(Line::Note(opening.to_owned()));
+                self.push_line(Line::Note(opening.to_owned()));
                 self.compaction_row = Some(self.transcript.len() - 1);
             }
             if self
@@ -1482,7 +1510,7 @@ impl AgentState {
         if discards.is_empty() {
             return;
         }
-        self.transcript.push(Line::Note(
+        self.push_line(Line::Note(
             "this conversation lost a turn when the agent restarted; acknowledging it so the \
              conversation can be used again"
                 .to_owned(),
@@ -1592,8 +1620,7 @@ impl AgentState {
                 .join(", "),
             _ => "nothing".to_owned(),
         };
-        self.transcript
-            .push(Line::Note(format!("asked «{title}»; chose {chosen}")));
+        self.push_line(Line::Note(format!("asked «{title}»; chose {chosen}")));
         let Some(worker) = &self.worker else {
             return;
         };
@@ -1627,24 +1654,29 @@ impl AgentState {
                 .find(|model| model.id == after)
                 .map(|model| model.name.clone())
                 .unwrap_or_else(|| after.to_owned());
-            self.transcript.push(Line::Note(format!("model: {name}")));
+            self.push_line(Line::Note(format!("model: {name}")));
         }
-        for before in &self.options {
-            let Some(after) = state.options.iter().find(|option| option.id == before.id) else {
-                continue;
-            };
-            if before.current == after.current {
-                continue;
-            }
-            // The agent names its own choices; the level of thinking is the one this panel
-            // has a word of its own for.
-            let name = after.current_name().unwrap_or_else(|| after.name.clone());
-            let what = if thought_level(std::slice::from_ref(after)).is_some() {
-                "thinking".to_owned()
-            } else {
-                after.name.clone()
-            };
-            self.transcript.push(Line::Note(format!("{what}: {name}")));
+        let switches: Vec<String> = self
+            .options
+            .iter()
+            .filter_map(|before| {
+                let after = state.options.iter().find(|option| option.id == before.id)?;
+                if before.current == after.current {
+                    return None;
+                }
+                // The agent names its own choices; the level of thinking is the one this panel
+                // has a word of its own for.
+                let name = after.current_name().unwrap_or_else(|| after.name.clone());
+                let what = if thought_level(std::slice::from_ref(after)).is_some() {
+                    "thinking".to_owned()
+                } else {
+                    after.name.clone()
+                };
+                Some(format!("{what}: {name}"))
+            })
+            .collect();
+        for note in switches {
+            self.push_line(Line::Note(note));
         }
         if let (Some(before), Some(after)) =
             (self.current_mode.as_deref(), state.current_mode.as_deref())
@@ -1656,7 +1688,7 @@ impl AgentState {
                 .find(|mode| mode.id == after)
                 .map(|mode| mode.name.clone())
                 .unwrap_or_else(|| after.to_owned());
-            self.transcript.push(Line::Note(format!("mode: {name}")));
+            self.push_line(Line::Note(format!("mode: {name}")));
         }
     }
 
@@ -1668,6 +1700,7 @@ impl AgentState {
     /// conversation rather than a new one.
     pub fn clear_panel(&mut self) {
         self.transcript.clear();
+        self.transcript_times.clear();
         self.images.clear();
         self.save_form = None;
         self.save_form_rect = None;
@@ -1790,9 +1823,8 @@ impl AgentState {
             ),
             None => "nothing".to_owned(),
         };
-        self.transcript
-            .push(Line::Note(format!("asked «{title}»; chose {chosen}")));
         let _ = worker.commands.send(Command::Permission { id, option });
+        self.push_line(Line::Note(format!("asked «{title}»; chose {chosen}")));
         self.status = "answered".to_owned();
     }
 
@@ -2001,7 +2033,7 @@ impl AgentState {
                 };
             }
             Reply::Failed(error) => {
-                self.transcript.push(Line::Note(error.clone()));
+                self.push_line(Line::Note(error.clone()));
                 self.status = error;
                 self.busy = false;
                 self.connecting = false;
@@ -2009,7 +2041,7 @@ impl AgentState {
             Reply::Refused(error) => {
                 // The reason stays where a person can read it: nothing overwrites it with a
                 // countdown, because nothing is going to try again on its own.
-                self.transcript.push(Line::Note(error.clone()));
+                self.push_line(Line::Note(error.clone()));
                 self.status = error;
                 self.busy = false;
                 self.connecting = false;
@@ -2031,7 +2063,7 @@ impl AgentState {
                     if let Some(Line::Thinking(said)) = self.transcript.last_mut() {
                         said.push_str(&thought);
                     } else {
-                        self.transcript.push(Line::Thinking(thought));
+                        self.push_line(Line::Thinking(thought));
                     }
                     self.agent_line_open = false;
                 }
@@ -2046,7 +2078,7 @@ impl AgentState {
                     {
                         said.push_str(&text);
                     } else {
-                        self.transcript.push(Line::Agent(text));
+                        self.push_line(Line::Agent(text));
                         self.agent_line_open = true;
                     }
                 }
@@ -2061,7 +2093,7 @@ impl AgentState {
                         source_uri: image.source_uri,
                         agent_filename: image.agent_filename,
                     });
-                    self.transcript.push(line);
+                    self.push_line(line);
                     // An image is not the continuation of an answer being written.
                     self.agent_line_open = false;
                 }
@@ -2074,11 +2106,11 @@ impl AgentState {
                     // replay — what the person types is pushed by the panel itself — so a
                     // service row of a conversation opened later is told apart just the same.
                     match service_line(&text) {
-                        Some((kind, line)) => self.transcript.push(Line::Notice {
+                        Some((kind, line)) => self.push_line(Line::Notice {
                             kind: kind.to_owned(),
                             text: line,
                         }),
-                        None => self.transcript.push(Line::You(text)),
+                        None => self.push_line(Line::You(text)),
                     }
                     self.agent_line_open = false;
                 }
@@ -2089,14 +2121,13 @@ impl AgentState {
                     // question is a row of its own already, and the answer is kept when the card is
                     // answered, so nothing is lost by leaving these out.
                     if !title.trim().is_empty() {
-                        self.transcript
-                            .push(Line::Tool(format!("{title} ({status})")));
+                        self.push_line(Line::Tool(format!("{title} ({status})")));
                     }
                     self.agent_line_open = false;
                 }
                 AgentEvent::Plan(steps) => {
                     for step in steps {
-                        self.transcript.push(Line::Tool(format!("· {step}")));
+                        self.push_line(Line::Tool(format!("· {step}")));
                     }
                     self.agent_line_open = false;
                 }
@@ -2172,7 +2203,7 @@ impl AgentState {
                 }
                 AgentEvent::Failed(error) => {
                     self.took = self.started.take().map(|started| started.elapsed());
-                    self.transcript.push(Line::Note(error.clone()));
+                    self.push_line(Line::Note(error.clone()));
                     self.busy = false;
                     self.status = error;
                     // A refusal on a conversation that lost a turn is not the end of the person's pick:
@@ -2619,6 +2650,7 @@ mod compaction_tests {
 
         // Over, and the same message goes where it was meant to: the refusal was not a loss.
         agent.transcript.clear();
+        agent.transcript_times.clear();
         agent.take(Reply::Event(announced("c1", CompactionPhase::Completed)));
         agent.busy = false;
         agent.send();
@@ -3056,4 +3088,33 @@ fn record_of(
     mine.extend(contexts.keys().cloned());
     mine.extend(kept.values().cloned());
     (!mine.is_empty()).then_some(mine)
+}
+
+#[cfg(test)]
+mod transcript_time_tests {
+    use super::*;
+
+    #[test]
+    fn every_arriving_line_carries_the_local_clock_time() {
+        let mut agent = AgentState::default();
+        agent.take(Reply::Event(AgentEvent::You("hello".to_owned())));
+        agent.take(Reply::Event(AgentEvent::Text("one".to_owned())));
+        // The second piece of the same answer joins the open line and keeps its arrival time.
+        agent.take(Reply::Event(AgentEvent::Text(" two".to_owned())));
+
+        assert_eq!(agent.transcript.len(), 2);
+        assert_eq!(agent.transcript_times.len(), 2);
+        for at in &agent.transcript_times {
+            assert_eq!(at.len(), 5, "not hh:mm: {at:?}");
+            assert_eq!(at.as_bytes()[2], b':', "not hh:mm: {at:?}");
+            assert!(
+                at.chars().enumerate().all(|(i, c)| if i == 2 {
+                    c == ':'
+                } else {
+                    c.is_ascii_digit()
+                }),
+                "not hh:mm: {at:?}"
+            );
+        }
+    }
 }
