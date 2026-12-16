@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] — 2026-12-16
+
+A patch release: the agent conversation now shows a local timestamp on every row and keeps those
+times when a restored session replays its history. The release workflow also gates publishing on
+the tests explicitly.
+
+### Agent
+
+- Every row of the agent conversation is marked with its local arrival time in `HH:MM:SS`, drawn in
+  the same muted grey as the time beside `Agent`: the person's prompts, the agent's answers, and
+  the panel's thinking, tool, image, note and service rows.
+- Times are saved per project and session in `.andy-ide/agent-history.json`; a restored session
+  replays them beside the matching rows. Rows without a saved time are shown without a timestamp
+  instead of the load time.
+- A streamed answer takes the time of its first piece; the saved row is updated with the full answer
+  text so it matches on replay.
+
+### Release workflow and tests
+
+- `gui_tests::the_language_server::the_server_is_brought_back_when_the_wait_is_over` waits for the
+  broken language-server worker to report its exit instead of counting two frames, removing a
+  timing failure on loaded CI runners.
+- `publish` now lists `test` in `needs` and requires `needs.test.result == 'success'`, so a failed
+  test gate skips every build and publishing step.
+
 ## [0.4.0] — 2026-12-15
 
 A feature release: the terminals now belong to the project they were opened in, keeping their panes,
