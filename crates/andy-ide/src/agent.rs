@@ -217,14 +217,14 @@ fn service_line(text: &str) -> Option<(&'static str, String)> {
     Some((kind, line(text)))
 }
 
-/// The local wall clock as a transcript line shows it: `hh:mm`.
+/// The local wall clock as a transcript line shows it: `hh:mm:ss`.
 ///
 /// Kept as a string on arrival rather than formatted from the system zone on every frame: a line
-/// said at 14:05 keeps saying 14:05 even if the machine's time zone is changed while the window is open.
+/// said at 14:05:09 keeps saying 14:05:09 even if the machine's time zone is changed while the window is open.
 fn local_time() -> String {
     jiff::Timestamp::now()
         .to_zoned(jiff::tz::TimeZone::system())
-        .strftime("%H:%M")
+        .strftime("%H:%M:%S")
         .to_string()
 }
 
@@ -425,7 +425,7 @@ pub struct AgentState {
     pub chosen: Option<String>,
     /// What has been said so far.
     pub transcript: Vec<Line>,
-    /// When each line of `transcript` arrived, as the local clock `hh:mm`.
+    /// When each line of `transcript` arrived, as the local clock `hh:mm:ss`.
     ///
     /// Kept beside the lines rather than inside [`Line`] so the many exhaustive matches on the
     /// conversation's content stay about content, while every arriving line still carries its time.
@@ -3105,15 +3105,16 @@ mod transcript_time_tests {
         assert_eq!(agent.transcript.len(), 2);
         assert_eq!(agent.transcript_times.len(), 2);
         for at in &agent.transcript_times {
-            assert_eq!(at.len(), 5, "not hh:mm: {at:?}");
-            assert_eq!(at.as_bytes()[2], b':', "not hh:mm: {at:?}");
+            assert_eq!(at.len(), 8, "not hh:mm:ss: {at:?}");
+            assert_eq!(at.as_bytes()[2], b':', "not hh:mm:ss: {at:?}");
+            assert_eq!(at.as_bytes()[5], b':', "not hh:mm:ss: {at:?}");
             assert!(
-                at.chars().enumerate().all(|(i, c)| if i == 2 {
+                at.chars().enumerate().all(|(i, c)| if i == 2 || i == 5 {
                     c == ':'
                 } else {
                     c.is_ascii_digit()
                 }),
-                "not hh:mm: {at:?}"
+                "not hh:mm:ss: {at:?}"
             );
         }
     }
