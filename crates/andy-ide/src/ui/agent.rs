@@ -1592,12 +1592,8 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                 // every chunk — two blocks on one id is what egui draws its warning
                                 // box over (red frames over the transcript after a session is
                                 // restored, and a box that flickers while an answer streams).
-                                let title = if at.is_empty() {
-                                    "Thinking…".to_owned()
-                                } else {
-                                    format!("Thinking…  {at}")
-                                };
-                                egui::CollapsingHeader::new(title)
+                                time_label(ui, at);
+                                egui::CollapsingHeader::new("Thinking…")
                                     .id_salt(("thinking", index))
                                     .default_open(false)
                                     .show(ui, |ui| {
@@ -1613,14 +1609,10 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                 chrome(ui, egui::RichText::new(line).weak());
                             }
                             Line::Note(text) => {
-                                let line = if at.is_empty() {
-                                    text.clone()
-                                } else {
-                                    format!("{at}  {text}")
-                                };
+                                time_label(ui, at);
                                 chrome(
                                     ui,
-                                    egui::RichText::new(line)
+                                    egui::RichText::new(text.as_str())
                                         .color(egui::Color32::from_rgb(200, 120, 90)),
                                 );
                             }
