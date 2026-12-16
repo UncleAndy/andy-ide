@@ -630,6 +630,49 @@ mod tests {
     }
 
     #[test]
+    fn the_real_nous_portal_lines_are_read_as_one_limits_figure() {
+        // What the container's Nous portal account renders today (captured from the live block).
+        let block = lines(&[
+            "Hermes Plus",
+            "Today       [|||||     ]  52% used  ·  resets in 19h",
+            "This week   [|         ]  14% used  ·  resets in 6d 19h",
+            "This month  [|         ]  13% used  ·  resets in 28d 13h",
+            "Keep going on credits: off. Hermes waits for the reset (turn on in /billing topup).",
+            "Top-up credits: $2.44",
+            "Renews: Jan 13, 2027",
+            "Top up via /billing topup",
+        ]);
+        assert_eq!(
+            limits(&block),
+            vec![
+                Limit {
+                    label: "Today".to_owned(),
+                    left: 48
+                },
+                Limit {
+                    label: "This week".to_owned(),
+                    left: 86
+                },
+                Limit {
+                    label: "This month".to_owned(),
+                    left: 87
+                },
+            ]
+        );
+        assert_eq!(
+            limits_figure(&limits(&block)),
+            Some("Limits: 48% (w:86% m:87%)".to_owned())
+        );
+        assert_eq!(
+            account_figure(
+                &limits(&block),
+                balance(&block).map(|(_, amount)| amount).as_deref()
+            ),
+            Some("Limits: 48% (w:86% m:87%) ($2.44)".to_owned())
+        );
+    }
+
+    #[test]
     fn a_credits_balance_sits_beside_the_limits_in_brackets() {
         // Codex answers `Session`/`Weekly` plus a separate `Credits balance`; OpenRouter answers an
         // API key quota plus credits. Both keep the limits in front and the money in brackets.

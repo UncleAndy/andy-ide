@@ -865,6 +865,53 @@ fn limits_and_credits_are_shown_together_on_the_agent_status_line() {
 }
 
 #[test]
+fn the_real_nous_account_is_visible_in_the_status_line() {
+    let mut gui = Gui::new(&[("a.rs", "fn main() {}\n")], Some("a.rs"));
+    let path = gui
+        .app_mut()
+        .dock
+        .find_tab(&crate::ui::Tab::Agent)
+        .expect("tab");
+    gui.app_mut().dock.set_active_tab(path).unwrap();
+    gui.harness.set_size(egui::vec2(1065.0, 600.0));
+    gui.settle();
+    let spots = |gui: &mut Gui, text: &str| gui.harness.query_all_by_label_contains(text).count();
+    gui.app_mut().state.agent.current_model =
+        Some("nous:deepseek/deepseek-v4.1-flash-1214".to_owned());
+    gui.app_mut().state.agent.models = vec![ide_agents::Model {
+        id: "nous:deepseek/deepseek-v4.1-flash-1214".to_owned(),
+        name: "Nous Portal · deepseek/deepseek-v4.1-flash-1214".to_owned(),
+    }];
+    gui.app_mut().state.agent.usage = Some(ide_agents::Usage {
+        used: 399334,
+        window: Some(1048576),
+        account: None,
+    });
+    gui.app_mut()
+        .state
+        .agent
+        .took_account(Some(ide_agents::AccountUsage {
+            provider: Some("nous".to_owned()),
+            lines: vec![
+            "Nous credits".to_owned(),
+            "Provider: nous".to_owned(),
+            "Today       [||||||    ]  57% used  ·  resets in 18h".to_owned(),
+            "This week   [||        ]  16% used  ·  resets in 6d 18h".to_owned(),
+            "This month  [|         ]  14% used  ·  resets in 28d 13h".to_owned(),
+            "Keep going on credits: off. Hermes waits for the reset (turn on in /billing topup)."
+                .to_owned(),
+            "Top-up credits: $2.44".to_owned(),
+        ],
+            stale: false,
+        }));
+    gui.settle();
+    assert!(
+        spots(&mut gui, "Limits: 43% (w:84% m:86%) ($2.44)") >= 1,
+        "the limits and credits were dropped from the status line"
+    );
+}
+
+#[test]
 fn clicking_a_file_in_the_tree_opens_its_tab() {
     let mut gui = Gui::new(&[("a.rs", "fn a() {}\n"), ("notes.txt", "text\n")], None);
     assert_eq!(gui.app().state.tabs.len(), 0, "nothing is open yet");

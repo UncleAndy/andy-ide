@@ -1156,6 +1156,42 @@ fn status(ui: &mut Ui, state: &mut AppState) {
                     state.agent.set_mode(&asked);
                 }
             }
+            // What is left on the agent's account, in its provider's own words: the figure here, the
+            // whole block on hover. It comes before `ctx` on purpose: the combined limits figure is
+            // wider than the old balance and at a normal window width it is what the row would drop
+            // first — the account's allowance is the fact a person came to this row to read.
+            let credits = state.agent.credits_of_the_model();
+            let limits = state.agent.limits_of_the_model();
+            let spoke = state.agent.usage.is_some();
+            let elsewhere = state.agent.account_elsewhere();
+            // What is left on the account: the windows in one figure, and the money beside them in
+            // brackets when the provider reports both; a provider with only one shows that one.
+            let figure = crate::credits::account_figure(&limits, credits.as_deref());
+            let said = figure.clone().unwrap_or_else(|| "$\u{2014}".to_owned());
+            if figure.is_some() || elsewhere || spoke {
+                ui.separator();
+                if !room_for(ui, &said) {
+                    dropped = true;
+                    break 'facts;
+                }
+                match &figure {
+                    Some(figure) => {
+                        ui.label(figure).on_hover_text(account_tip(state));
+                    }
+                    // The agent handed over the accounting of another provider: the figure is not
+                    // the money of this model, and the lines on hover say whose it is.
+                    None if elsewhere => {
+                        ui.weak(&said).on_hover_text(elsewhere_tip(state));
+                    }
+                    // The agent spoke of the session and said nothing about its account: said in a
+                    // word, because a figure that is absent cannot be told from one on its way.
+                    None => {
+                        ui.weak(&said).on_hover_text(
+                            "The account: unknown - the agent has said nothing about it",
+                        );
+                    }
+                }
+            }
             ui.separator();
 
             let usage_text = match state.agent.context_usage() {
@@ -1191,41 +1227,6 @@ fn status(ui: &mut Ui, state: &mut AppState) {
                 }
                 None => {
                     ui.weak("ctx —");
-                }
-            }
-            // What is left on the agent's account, in its provider's own words: the figure here, the
-            // whole block on hover. The agent attaches it to the same update that carries the context
-            // figure, so it follows every turn without a process of ours.
-            let credits = state.agent.credits_of_the_model();
-            let limits = state.agent.limits_of_the_model();
-            let spoke = state.agent.usage.is_some();
-            let elsewhere = state.agent.account_elsewhere();
-            // What is left on the account: the windows in one figure, and the money beside them in
-            // brackets when the provider reports both; a provider with only one shows that one.
-            let figure = crate::credits::account_figure(&limits, credits.as_deref());
-            let said = figure.clone().unwrap_or_else(|| "$\u{2014}".to_owned());
-            if figure.is_some() || elsewhere || spoke {
-                ui.separator();
-                if !room_for(ui, &said) {
-                    dropped = true;
-                    break 'facts;
-                }
-                match &figure {
-                    Some(figure) => {
-                        ui.label(figure).on_hover_text(account_tip(state));
-                    }
-                    // The agent handed over the accounting of another provider: the figure is not
-                    // the money of this model, and the lines on hover say whose it is.
-                    None if elsewhere => {
-                        ui.weak(&said).on_hover_text(elsewhere_tip(state));
-                    }
-                    // The agent spoke of the session and said nothing about its account: said in a
-                    // word, because a figure that is absent cannot be told from one on its way.
-                    None => {
-                        ui.weak(&said).on_hover_text(
-                            "The account: unknown - the agent has said nothing about it",
-                        );
-                    }
                 }
             }
             if dropped {
