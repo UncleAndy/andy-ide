@@ -166,6 +166,52 @@ pub enum Line {
     Note(String),
 }
 
+/// One transcript line's time as the project keeps it for a conversation.
+///
+/// The role and text are the key the line is found by when the agent replays its history after a
+/// restart: ACP replays the words, not our panel-only rows, and carries no timestamps of its own.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SavedTime {
+    role: String,
+    text: String,
+    at: String,
+}
+
+/// The project's file of conversation times: `.andy-ide/agent-history.json`.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct HistoryFile {
+    #[serde(default)]
+    sessions: std::collections::BTreeMap<String, Vec<SavedTime>>,
+}
+
+/// What a replay may still hand out: the saved times of one session, grouped by line identity, in
+/// order so repeated identical messages get their own times.
+struct ReplayTimes {
+    times: std::collections::BTreeMap<(String, String), std::collections::VecDeque<String>>,
+}
+
+/// The key a transcript line is saved and looked up by. Panel-only rows have one too, though an
+/// agent only replays the conversation's own messages.
+fn history_key(line: &Line) -> Option<(String, String)> {
+    Some(match line {
+        Line::You(text) => ("you".to_owned(), text.clone()),
+        Line::Agent(text) => ("agent".to_owned(), text.clone()),
+        Line::Notice { kind, text } => ("notice".to_owned(), format!("{kind}\u{0}{text}")),
+        Line::Image(image) => (
+            "image".to_owned(),
+            format!(
+                "{}\u{0}{}\u{0}{}",
+                image.mime_type,
+                image.source_uri.as_deref().unwrap_or(""),
+                image.agent_filename.as_deref().unwrap_or("")
+            ),
+        ),
+        Line::Thinking(text) => ("thinking".to_owned(), text.clone()),
+        Line::Tool(text) => ("tool".to_owned(), text.clone()),
+        Line::Note(text) => ("note".to_owned(), text.clone()),
+    })
+}
+
 /// The shapes of a service row of the runtime, the name each kind goes by, and the one line to
 /// draw for it.
 ///
@@ -430,6 +476,15 @@ pub struct AgentState {
     /// Kept beside the lines rather than inside [`Line`] so the many exhaustive matches on the
     /// conversation's content stay about content, while every arriving line still carries its time.
     pub transcript_times: Vec<String>,
+    /// Saved times by session id, loaded from and written to `.andy-ide/agent-history.json`.
+    history: std::collections::BTreeMap<String, Vec<SavedTime>>,
+    /// Set while an agent is replaying a restored conversation: times come from `history`, and a
+    /// line the history never saved stays without a time rather than getting the load's clock.
+    replay: Option<ReplayTimes>,
+    /// The replay line still receiving text chunks, finalized when the line ends.
+    replay_pending: Option<usize>,
+    /// Whether `history` has changes not yet written to disk.
+    history_dirty: bool,
     /// The images of those lines: one cache per transcript, decoded once by content and dropped
     /// with the conversation (ARCH D4). The panel constructs it with
     /// [`crate::images::TranscriptImages::new`]; a host that pumps its own worker installs
@@ -688,6 +743,10 @@ impl Default for AgentState {
             chosen: None,
             transcript: Vec::new(),
             transcript_times: Vec::new(),
+            history: std::collections::BTreeMap::new(),
+            replay: None,
+            replay_pending: None,
+            history_dirty: false,
             images: TranscriptImages::new(),
             save_form: None,
             save_form_rect: None,
@@ -790,14 +849,150 @@ fn words_of<'a>(mut options: impl Iterator<Item = (&'a str, &'a str)>, value: &s
 }
 
 impl AgentState {
+    /// Where the project keeps conversation times: `.andy-ide/agent-history.json`.
+    pub(crate) fn history_file(root: &Path) -> PathBuf {
+        root.join(".andy-ide").join("agent-history.json")
+    }
+
+    /// Reads the saved times of a project, tolerating a missing or old file.
+    fn read_history(root: &Path) -> std::collections::BTreeMap<String, Vec<SavedTime>> {
+        let Ok(text) = std::fs::read_to_string(Self::history_file(root)) else {
+            return std::collections::BTreeMap::new();
+        };
+        serde_json::from_str::<HistoryFile>(&text)
+            .map(|file| file.sessions)
+            .unwrap_or_default()
+    }
+
+    /// Writes the times when they changed. A failure to write is not allowed to break the
+    /// conversation: the panel keeps working and the next line tries again.
+    fn save_history_times(&mut self) {
+        if !self.history_dirty {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let file = Self::history_file(&root);
+        if let Some(parent) = file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let saved = serde_json::json!({ "sessions": self.history });
+        if std::fs::write(file, format!("{saved:#}\n")).is_ok() {
+            self.history_dirty = false;
+        }
+    }
+
+    /// Prepares the times a restored conversation may draw on. An unknown session still gets a
+    /// replay context, with an empty map, so its lines do not receive the load's clock.
+    fn begin_replay(&mut self, session: Option<String>) {
+        let replay = if let Some(session) = session {
+            let mut times: std::collections::BTreeMap<
+                (String, String),
+                std::collections::VecDeque<String>,
+            > = std::collections::BTreeMap::new();
+            if let Some(rows) = self.history.get(&session) {
+                for row in rows {
+                    times
+                        .entry((row.role.clone(), row.text.clone()))
+                        .or_default()
+                        .push_back(row.at.clone());
+                }
+            }
+            Some(ReplayTimes { times })
+        } else {
+            None
+        };
+        self.replay = replay;
+        self.replay_pending = None;
+    }
+
+    /// Gives a replayed line the saved time of the first matching history row, if there is one.
+    fn resolve_replay_line(&mut self, index: usize) {
+        let Some(line) = self.transcript.get(index).cloned() else {
+            return;
+        };
+        let Some((role, text)) = history_key(&line) else {
+            return;
+        };
+        let Some(replay) = self.replay.as_mut() else {
+            return;
+        };
+        let at = replay
+            .times
+            .get_mut(&(role, text))
+            .and_then(|queue| queue.pop_front())
+            .unwrap_or_default();
+        if let Some(slot) = self.transcript_times.get_mut(index) {
+            *slot = at;
+        }
+    }
+
+    /// Finalizes the replay line that was still receiving text chunks.
+    fn finish_replay_agent_line(&mut self) {
+        let Some(index) = self.replay_pending.take() else {
+            return;
+        };
+        if self.replay.is_some() {
+            self.resolve_replay_line(index);
+        }
+    }
+
+    /// Adds one piece to the last saved row of a live stream so the stored key has the full text
+    /// the agent will replay later.
+    fn append_live_line_text(&mut self, role: &str, delta: &str) {
+        if self.replay.is_some() {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(rows) = self.history.get_mut(&session)
+            && let Some(last) = rows.last_mut()
+            && last.role == role
+        {
+            last.text.push_str(delta);
+            changed = true;
+        }
+        if changed {
+            self.history_dirty = true;
+        }
+    }
+
     /// Records a line in the conversation, with the local clock time it arrived.
     ///
-    /// Every path that puts a line into the conversation goes through here so the time vector
-    /// stays the same length as `transcript`; replacing a line in place (the compaction row)
-    /// keeps its first time, because it is the same event still being reported.
+    /// A line arriving during replay gets the time saved for it in history, or no time at all when
+    /// history never saved it. Live lines get the local clock and are written down so the next
+    /// replay can show the same time.
     pub(crate) fn push_line(&mut self, line: Line) {
+        let replaying = self.replay.is_some();
+        let at = if replaying {
+            String::new()
+        } else {
+            local_time()
+        };
+        if !replaying
+            && let Some((role, text)) = history_key(&line)
+            && let Some(session) = self.session.clone()
+        {
+            self.history.entry(session).or_default().push(SavedTime {
+                role,
+                text,
+                at: at.clone(),
+            });
+            self.history_dirty = true;
+        }
         self.transcript.push(line);
-        self.transcript_times.push(local_time());
+        self.transcript_times.push(at);
+        if replaying {
+            let index = self.transcript.len() - 1;
+            if !matches!(self.transcript[index], Line::Agent(_)) {
+                self.resolve_replay_line(index);
+            }
+        } else {
+            self.save_history_times();
+        }
     }
 
     /// Points the panel at a project, reading its `agents.toml`.
@@ -809,11 +1004,16 @@ impl AgentState {
         if root == self.root {
             return;
         }
+        self.save_history_times();
         self.root = root;
         self.stop();
         self.chosen = None;
         self.transcript.clear();
         self.transcript_times.clear();
+        self.history.clear();
+        self.replay = None;
+        self.replay_pending = None;
+        self.history_dirty = false;
         self.images.clear();
         self.save_form = None;
         self.save_form_rect = None;
@@ -864,6 +1064,7 @@ impl AgentState {
             }
         }
         self.read_session(&root);
+        self.history = Self::read_history(&root);
         // Which conversations are this project's comes back with it: the ones written down, plus
         // the ones it already remembers by name or by figure — a project last opened before that
         // record existed has only those, and dropping them would hide every conversation it had.
@@ -988,6 +1189,7 @@ impl AgentState {
         // it belongs to a conversation that is no longer the one in front.
         self.clear_panel();
         self.session = None;
+        self.begin_replay(resume.clone());
         self.connecting = true;
         self.progress = Arc::new(Mutex::new("Launching\u{2026}".to_owned()));
         let progress = Arc::clone(&self.progress);
@@ -1306,6 +1508,7 @@ impl AgentState {
         // The conversation on screen is cleared first: the transcript is about to be replaced by
         // another one, and half of each would read as a single conversation.
         self.clear_panel();
+        self.begin_replay(Some(session.to_owned()));
         self.usage = None;
         self.sessions_open = false;
         self.session_rename = None;
@@ -1699,8 +1902,11 @@ impl AgentState {
     /// behind them would collide. The id stays: that is what makes it the same
     /// conversation rather than a new one.
     pub fn clear_panel(&mut self) {
+        self.save_history_times();
         self.transcript.clear();
         self.transcript_times.clear();
+        self.replay = None;
+        self.replay_pending = None;
         self.images.clear();
         self.save_form = None;
         self.save_form_rect = None;
@@ -1935,6 +2141,7 @@ impl AgentState {
 
     /// Ends the conversation.
     pub fn stop(&mut self) {
+        self.save_history_times();
         self.last_word = None;
         self.ready = false;
         if let Some(worker) = self.worker.take() {
@@ -2003,6 +2210,9 @@ impl AgentState {
 
     /// Files one reply from the worker.
     fn take(&mut self, reply: Reply) {
+        if !matches!(&reply, Reply::Event(AgentEvent::Text(_))) {
+            self.finish_replay_agent_line();
+        }
         match reply {
             Reply::Ready { session, resumed } => {
                 // The conversation's id is written down the moment it is known, not at
@@ -2020,7 +2230,10 @@ impl AgentState {
                 // from here on is its own answer, a line of its own, and not another piece of
                 // the last replayed one (`acp_adapter/server.py` replays before responding).
                 self.agent_line_open = false;
+                self.replay = None;
+                self.replay_pending = None;
                 self.connecting = false;
+                self.save_history_times();
                 // The replayed history is not a turn: the clock of the work starts with the
                 // words that come after this, and there are none yet.
                 self.ready = true;
@@ -2037,6 +2250,8 @@ impl AgentState {
                 self.status = error;
                 self.busy = false;
                 self.connecting = false;
+                self.replay = None;
+                self.replay_pending = None;
             }
             Reply::Refused(error) => {
                 // The reason stays where a person can read it: nothing overwrites it with a
@@ -2046,6 +2261,8 @@ impl AgentState {
                 self.busy = false;
                 self.connecting = false;
                 self.refused = true;
+                self.replay = None;
+                self.replay_pending = None;
             }
             Reply::Told { title, told } => {
                 // What the desk did is said in the window as well as in the log: the person was
@@ -2062,6 +2279,7 @@ impl AgentState {
                     // One growing line per stretch of reasoning, like the answer below it.
                     if let Some(Line::Thinking(said)) = self.transcript.last_mut() {
                         said.push_str(&thought);
+                        self.append_live_line_text("thinking", &thought);
                     } else {
                         self.push_line(Line::Thinking(thought));
                     }
@@ -2077,8 +2295,13 @@ impl AgentState {
                         && self.agent_line_open
                     {
                         said.push_str(&text);
+                        self.append_live_line_text("agent", &text);
                     } else {
+                        let index = self.transcript.len();
                         self.push_line(Line::Agent(text));
+                        if self.replay.is_some() {
+                            self.replay_pending = Some(index);
+                        }
                         self.agent_line_open = true;
                     }
                 }
@@ -2177,6 +2400,7 @@ impl AgentState {
                     self.sessions_loading = false;
                 }
                 AgentEvent::Finished(reason) => {
+                    self.save_history_times();
                     self.last_word = None;
                     // The timer stops with the turn and keeps its figure: a spinner that
                     // resets to zero tells nobody how long the last answer took.
@@ -2194,6 +2418,7 @@ impl AgentState {
                     self.step_repair();
                 }
                 AgentEvent::Closed => {
+                    self.save_history_times();
                     self.took = self.started.take().map(|started| started.elapsed());
                     self.busy = false;
                     self.worker = None;
@@ -2202,6 +2427,7 @@ impl AgentState {
                     self.schedule_reconnect();
                 }
                 AgentEvent::Failed(error) => {
+                    self.save_history_times();
                     self.took = self.started.take().map(|started| started.elapsed());
                     self.push_line(Line::Note(error.clone()));
                     self.busy = false;
@@ -2209,6 +2435,8 @@ impl AgentState {
                     // A refusal on a conversation that lost a turn is not the end of the person's pick:
                     // the agent names the cure while it refuses, and the panel carries it out.
                     self.repair_a_lost_turn();
+                    self.replay = None;
+                    self.replay_pending = None;
                 }
             },
         }
@@ -3117,5 +3345,48 @@ mod transcript_time_tests {
                 "not hh:mm:ss: {at:?}"
             );
         }
+    }
+
+    #[test]
+    fn restored_history_keeps_saved_times_and_hides_missing_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut live = AgentState {
+            root: Some(root.clone()),
+            session: Some("s1".to_owned()),
+            ..AgentState::default()
+        };
+        live.take(Reply::Event(AgentEvent::You("hello".to_owned())));
+        live.take(Reply::Event(AgentEvent::Text("full answer".to_owned())));
+        live.take(Reply::Event(AgentEvent::Finished("end_turn".to_owned())));
+        assert!(
+            AgentState::history_file(&root).exists(),
+            "history times were not written"
+        );
+        let saved = AgentState::read_history(&root);
+        assert_eq!(saved.get("s1").map(Vec::len), Some(2));
+
+        let mut restored = AgentState {
+            root: Some(root.clone()),
+            history: AgentState::read_history(&root),
+            ..AgentState::default()
+        };
+        restored.begin_replay(Some("s1".to_owned()));
+        restored.take(Reply::Event(AgentEvent::You("hello".to_owned())));
+        restored.take(Reply::Event(AgentEvent::Text("full answer".to_owned())));
+        restored.take(Reply::Event(AgentEvent::Finished("end_turn".to_owned())));
+        assert_eq!(restored.transcript_times, live.transcript_times);
+        assert!(restored.transcript_times.iter().all(|at| !at.is_empty()));
+
+        let mut unknown = AgentState::default();
+        unknown.begin_replay(Some("unknown".to_owned()));
+        unknown.take(Reply::Event(AgentEvent::You("hello".to_owned())));
+        unknown.take(Reply::Event(AgentEvent::Text("full answer".to_owned())));
+        unknown.take(Reply::Event(AgentEvent::Finished("end_turn".to_owned())));
+        assert_eq!(
+            unknown.transcript_times,
+            vec![String::new(), String::new()],
+            "a line whose time was never saved must stay unstamped"
+        );
     }
 }
