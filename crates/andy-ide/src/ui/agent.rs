@@ -1200,11 +1200,9 @@ fn status(ui: &mut Ui, state: &mut AppState) {
             let limits = state.agent.limits_of_the_model();
             let spoke = state.agent.usage.is_some();
             let elsewhere = state.agent.account_elsewhere();
-            // What is left on the account: the money a provider reports, or — a subscription reports
-            // windows instead of a balance — every window in one figure, the rest on hover.
-            let figure = credits
-                .clone()
-                .or_else(|| crate::credits::limits_figure(&limits));
+            // What is left on the account: the windows in one figure, and the money beside them in
+            // brackets when the provider reports both; a provider with only one shows that one.
+            let figure = crate::credits::account_figure(&limits, credits.as_deref());
             let said = figure.clone().unwrap_or_else(|| "$\u{2014}".to_owned());
             if figure.is_some() || elsewhere || spoke {
                 ui.separator();

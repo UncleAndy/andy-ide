@@ -828,6 +828,43 @@ fn a_subscription_that_reports_limits_puts_them_in_one_figure() {
 }
 
 #[test]
+fn limits_and_credits_are_shown_together_on_the_agent_status_line() {
+    // A usage-window provider reports no colon-shaped limits and keeps the top-up balance on its
+    // own line: the row shows the windows in one figure and the money beside them in brackets.
+    let mut gui = Gui::new(&[("a.rs", "fn main() {}\n")], Some("a.rs"));
+    let path = gui
+        .app_mut()
+        .dock
+        .find_tab(&crate::ui::Tab::Agent)
+        .expect("the agent tab is in the layout");
+    gui.app_mut().dock.set_active_tab(path).unwrap();
+    gui.settle();
+
+    let spots = |gui: &mut Gui, text: &str| gui.harness.query_all_by_label_contains(text).count();
+    gui.app_mut().state.agent.current_model = Some("nous:deepseek/deepseek-v4.1-flash".to_owned());
+    gui.app_mut()
+        .state
+        .agent
+        .took_account(Some(ide_agents::AccountUsage {
+            provider: Some("nous".to_owned()),
+            lines: vec![
+                "Ultra".to_owned(),
+                "Today  [|||||||   ]  24% used  ·  resets in 5h".to_owned(),
+                "This week  [||||      ]  40% used  ·  resets in 5d".to_owned(),
+                "Large models (monthly)  [|         ]  10% used  ·  resets in 20d".to_owned(),
+                "Top-up credits: $7.75".to_owned(),
+            ],
+            stale: false,
+        }));
+    gui.settle();
+
+    assert!(
+        spots(&mut gui, "Limits: 76% (w:60% m:90%) ($7.75)") >= 1,
+        "the limits and the credits are not one figure on the line"
+    );
+}
+
+#[test]
 fn clicking_a_file_in_the_tree_opens_its_tab() {
     let mut gui = Gui::new(&[("a.rs", "fn a() {}\n"), ("notes.txt", "text\n")], None);
     assert_eq!(gui.app().state.tabs.len(), 0, "nothing is open yet");

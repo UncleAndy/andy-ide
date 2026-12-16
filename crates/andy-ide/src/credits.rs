@@ -23,10 +23,14 @@ pub fn balance(lines: &[String]) -> Option<(String, String)> {
         let (label, amount) = line.split_once(':')?;
         let (label, amount) = (label.trim(), amount.trim());
         // A window of a limit is not money: `Weekly: 99% remaining (1% used)` is what is left of a
-        // plan, and the row shows it as a limit rather than as a balance.
+        // plan, and the row shows it as a limit rather than as a balance. A count or an address is
+        // not money either.
         (!label.is_empty()
             && amount.chars().any(|c| c.is_ascii_digit())
-            && percent_left(amount).is_none())
+            && percent_left(amount).is_none()
+            && parse_limit_line(line).is_none()
+            && !amount.contains("://")
+            && !amount.contains('/'))
         .then(|| (label.to_owned(), amount.to_owned()))
     };
     for wanted in WANTED {
@@ -43,59 +47,67 @@ pub fn balance(lines: &[String]) -> Option<(String, String)> {
 /// A limit a provider reports: the window it belongs to, and how much of it is still there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limit {
-    /// The window in the provider own words: `Rolling window`, `Weekly`, `Monthly`.
+    /// The window in the provider own words: `Rolling window`, `Weekly`, `Monthly`, `Today`...
     pub label: String,
     /// What is left of it, in percent.
     pub left: u8,
 }
 
 impl Limit {
-    /// Whether this is the window of the day: the one a provider calls rolling.
-    fn is_rolling(&self) -> bool {
-        self.label.to_ascii_lowercase().starts_with("rolling")
+    /// Whether this is a short window — a rolling/daily/session allowance, the one that answers
+    /// whether work can go on right now. It takes the unlabelled front place in the row.
+    fn is_short(&self) -> bool {
+        let label = self.label.to_ascii_lowercase();
+        ["rolling", "today", "daily", "day", "session", "hour"]
+            .iter()
+            .any(|word| label.contains(word))
     }
 
-    /// The window in one letter: `Rolling window` is `R`, `Weekly` is `W`.
+    /// The window in one letter: a week is `W`, a month is `M`, a short window `D`; anything else
+    /// keeps the first letter of its own name (`API key quota` is `A`).
     pub fn initial(&self) -> char {
-        self.label
-            .chars()
-            .next()
-            .map(|letter| letter.to_ascii_uppercase())
-            .unwrap_or('?')
+        let label = self.label.to_ascii_lowercase();
+        if label.contains("week") {
+            'W'
+        } else if label.contains("month") {
+            'M'
+        } else if self.is_short() {
+            'D'
+        } else {
+            self.label
+                .chars()
+                .next()
+                .map(|letter| letter.to_ascii_uppercase())
+                .unwrap_or('?')
+        }
     }
 }
 
-/// The limits in a block of account lines: `Weekly: 99% remaining (1% used) • resets in 5d 7h`.
+/// The limits in a block of account lines, however the provider writes each one.
 ///
-/// A subscription reports no balance and does report windows, and each window is a labelled line like
-/// any other fact. The share is read from the words the provider itself uses — `N% remaining`, or
-/// `N% used` turned around — so a window that prints only what was spent still lands right. A line
-/// whose figure is money (`Top-up credits: $14.06`) is not a limit and is left to `balance`.
+/// Both shapes Hermes renders are read: the labelled form
+/// (`Weekly: 99% remaining (1% used) • resets in 5d 7h`) and the usage-window row
+/// (`Today  [|||||     ]  24% used  ·  resets in 5h`). A share may be a percentage or a pair of
+/// counts (`300/1000 used`, `300 of 1000 remaining`, `$70.00 of $100.00 remaining`); every one is
+/// turned into the percentage left. Money (`Top-up credits: $14.06`) and non-window lines stay
+/// out, because they are not limits.
 pub fn limits(lines: &[String]) -> Vec<Limit> {
     lines
         .iter()
-        .filter_map(|line| {
-            let (label, value) = line.split_once(':')?;
-            let (label, value) = (label.trim(), value.trim());
-            let left = percent_left(value)?;
-            (!label.is_empty()).then(|| Limit {
-                label: label.to_owned(),
-                left,
-            })
-        })
+        .filter_map(|line| parse_limit_line(line))
         .collect()
 }
 
 /// The windows as the row shows them: `Limits: 96% (w:99% m:98%)`.
 ///
-/// The figure in front is the rolling window, without a letter: it answers "can I work now", and it
-/// is the one a person wants without reading brackets — so it keeps the front place even when a
-/// longer window is tighter, and the week and the month follow in the provider order, each with its
-/// letter. A subscription that reports no rolling window is led by the window that runs out first,
-/// because then the tightest is what the front place can say at all. One window alone needs no
-/// parentheses.
+/// The figure in front is the rolling/daily window, without a letter: it answers "can I work now",
+/// and it is the one a person wants without reading brackets — so it keeps the front place even
+/// when a longer window is tighter, and the week and the month follow in the provider order, each
+/// with its letter. A subscription that reports no rolling window is led by the window that runs
+/// out first, because then the tightest is what the front place can say at all. One window alone
+/// needs no parentheses.
 pub fn limits_figure(limits: &[Limit]) -> Option<String> {
-    let front = limits.iter().position(Limit::is_rolling).or_else(|| {
+    let front = limits.iter().position(Limit::is_short).or_else(|| {
         limits
             .iter()
             .enumerate()
@@ -119,31 +131,236 @@ pub fn limits_figure(limits: &[Limit]) -> Option<String> {
     Some(figure)
 }
 
+/// The one figure the status line shows: the limits first, and the account's credits beside them
+/// in brackets when the provider reports both. A provider that reports only one of the two looks
+/// exactly as it did before — `$14.06`, or `Limits: 70%`.
+pub fn account_figure(limits: &[Limit], balance: Option<&str>) -> Option<String> {
+    let limits = limits_figure(limits);
+    let balance = balance.map(str::trim).filter(|amount| !amount.is_empty());
+    match (limits, balance) {
+        (Some(limits), Some(balance)) => Some(format!("{limits} ({balance})")),
+        (Some(limits), None) => Some(limits),
+        (None, Some(balance)) => Some(balance.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// One line of a provider's block as a limit, or `None` when it is not a share of a window.
+fn parse_limit_line(line: &str) -> Option<Limit> {
+    let cleaned = line.replace("**", "");
+    let line = cleaned.trim();
+    if line.is_empty() {
+        return None;
+    }
+    if let Some((raw_label, value)) = line.split_once(':') {
+        let label = clean_label(raw_label);
+        if label.is_empty() || label.eq_ignore_ascii_case("provider") {
+            return None;
+        }
+        if let Some((left, _)) = percent_share(value, Some(&label)) {
+            return Some(Limit { label, left });
+        }
+        if allows_ratio(&label)
+            && let Some((left, _)) = ratio_share(value, Some(&label))
+        {
+            return Some(Limit { label, left });
+        }
+        return None;
+    }
+    // The usage-window layout has no colon: `Today  [|||       ]  24% used  ·  resets in 5h`.
+    let ratio = percent_share(line, None)
+        .map(|(left, start)| (left, start, false))
+        .or_else(|| ratio_share(line, None).map(|(left, start)| (left, start, true)));
+    let (left, start, is_ratio) = ratio?;
+    let label = clean_label(&line[..start]);
+    if label.is_empty() {
+        return None;
+    }
+    if is_ratio {
+        if !allows_ratio(&label) {
+            return None;
+        }
+    } else if !windowish(&label) {
+        return None;
+    }
+    Some(Limit { label, left })
+}
+
+/// A label without its surrounding markdown, bullets or progress-bar tail.
+fn clean_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let start = trimmed
+        .char_indices()
+        .find(|(_, c)| c.is_alphanumeric())
+        .map(|(index, _)| index)
+        .unwrap_or(0);
+    let label = trimmed[start..].trim_end_matches(|c: char| !(c.is_alphanumeric() || c == ')'));
+    label.trim().to_owned()
+}
+
+/// Whether a label names a day/week/month (or short rolling) window.
+fn windowish(label: &str) -> bool {
+    let label = label.to_lowercase();
+    [
+        "day", "today", "daily", "week", "weekly", "month", "monthly", "rolling", "session",
+        "hour", "5-hour", "5h",
+    ]
+    .iter()
+    .any(|word| label.contains(word))
+}
+
+/// Whether a count pair on this line belongs to a limit rather than to an extra-usage detail.
+fn allows_ratio(label: &str) -> bool {
+    let label = label.to_lowercase();
+    windowish(&label) || label.contains("limit") || label.contains("quota")
+}
+
 /// How much of a window is left, read from the words of the provider: `99% remaining`, `42% left`,
-/// or `57% used` turned around. `None` when the line says nothing about a share of a window.
+/// `57% used` turned around, or `used: 57%` / `Daily used: 57%`. `None` when the line says nothing
+/// about a share of a window.
 fn percent_left(value: &str) -> Option<u8> {
-    let lowered = value.to_lowercase();
-    let mut rest = lowered.as_str();
-    while let Some(at) = rest.find('%') {
-        let head = &rest[..at];
-        let number = head
-            .rsplit(|c: char| !c.is_ascii_digit())
-            .next()
-            .unwrap_or("");
-        let tail = &rest[at + 1..];
-        if let Ok(percent) = number.parse::<u8>() {
-            let percent = percent.min(100);
-            let after: String = tail.trim_start().chars().take(9).collect();
-            if after.starts_with("remaining") || after.starts_with("left") {
-                return Some(percent);
-            }
-            if after.starts_with("used") || after.starts_with("spent") {
-                return Some(100 - percent);
+    percent_share(value, None).map(|(left, _)| left)
+}
+
+/// The percentage left and the byte offset of the percentage's number.
+fn percent_share(text: &str, label: Option<&str>) -> Option<(u8, usize)> {
+    let mut from = 0;
+    while let Some(relative) = text[from..].find('%') {
+        let at = from + relative;
+        let head = &text[..at];
+        if let Some((percent, number_start)) = number_before_end(head) {
+            let tail = &text[at + 1..];
+            let after = tail.trim_start().to_lowercase();
+            let before = head[..number_start].to_lowercase();
+            let label_lower = label.map(str::to_lowercase).unwrap_or_default();
+            let direction = direction_words(&after)
+                .or_else(|| direction_words(&before))
+                .or_else(|| {
+                    (label.is_some_and(windowish))
+                        .then(|| direction_words(&label_lower))
+                        .flatten()
+                });
+            if let Some(remaining) = direction {
+                let percent = percent.clamp(0.0, 100.0);
+                let left = if remaining { percent } else { 100.0 - percent };
+                return Some((left.round().clamp(0.0, 100.0) as u8, number_start));
             }
         }
-        rest = tail;
+        from = at + 1;
     }
     None
+}
+
+/// Reads a share written as a pair (`300/1000 used`, `300 of 1000 remaining`,
+/// `$70.00 of $100.00 remaining`) into the percentage left and its number offset.
+fn ratio_share(text: &str, label: Option<&str>) -> Option<(u8, usize)> {
+    let lower = text.to_lowercase();
+    let mut separators: Vec<(usize, usize)> = Vec::new();
+    let mut from = 0;
+    while let Some(relative) = text[from..].find('/') {
+        let at = from + relative;
+        let before_slash = text[..at].chars().next_back();
+        let after_slash = text[at + 1..].chars().next();
+        if before_slash != Some(':') && after_slash != Some('/') {
+            separators.push((at, at + 1));
+        }
+        from = at + 1;
+    }
+    for needle in [" out of ", " of "] {
+        let mut from = 0;
+        while let Some(relative) = lower[from..].find(needle) {
+            let at = from + relative;
+            separators.push((at, at + needle.len()));
+            from = at + needle.len();
+        }
+    }
+    separators.sort_by_key(|(start, _)| *start);
+    for (separator, after_separator) in separators {
+        let Some((left_value, number_start)) = number_before_end(&text[..separator]) else {
+            continue;
+        };
+        let right_slice = &text[after_separator..];
+        let Some((right_value, right_end)) = number_from_start(right_slice) else {
+            continue;
+        };
+        if right_value <= 0.0 || left_value < 0.0 {
+            continue;
+        }
+        // A date or a path is not a fraction: `2026/12/02` continues into another number.
+        let rest_after_number = &right_slice[right_end..];
+        if rest_after_number.starts_with('/')
+            || (rest_after_number.starts_with('-')
+                && rest_after_number[1..].starts_with(|c: char| c.is_ascii_digit()))
+        {
+            continue;
+        }
+        let after = rest_after_number.to_lowercase();
+        let before = text[..number_start].to_lowercase();
+        let label_lower = label.map(str::to_lowercase).unwrap_or_default();
+        let remaining = direction_words(&after)
+            .or_else(|| direction_words(&before))
+            .or_else(|| direction_words(&label_lower))
+            .unwrap_or(false);
+        let fraction = (left_value / right_value).clamp(0.0, 1.0) * 100.0;
+        let left = if remaining {
+            fraction
+        } else {
+            100.0 - fraction
+        };
+        return Some((left.round().clamp(0.0, 100.0) as u8, number_start));
+    }
+    None
+}
+
+/// The direction a phrase names: `true` for what is left, `false` for what was used.
+fn direction_words(text: &str) -> Option<bool> {
+    if text.contains("remaining") || text.contains("left") || text.contains("available") {
+        Some(true)
+    } else if text.contains("used") || text.contains("spent") || text.contains("consumed") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The number at the end of `text`, with the byte offset where it begins.
+fn number_before_end(text: &str) -> Option<(f64, usize)> {
+    let trimmed = text.trim_end();
+    let bytes = trimmed.as_bytes();
+    let mut start = bytes.len();
+    while start > 0 {
+        let byte = bytes[start - 1];
+        if byte.is_ascii_digit() || byte == b'.' || byte == b',' {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    if start == bytes.len() {
+        return None;
+    }
+    let token = trimmed[start..].replace(',', "");
+    token.parse::<f64>().ok().map(|value| (value, start))
+}
+
+/// The number at the start of `text` (skipping whitespace and a currency sign), with the byte
+/// offset just past it.
+fn number_from_start(text: &str) -> Option<(f64, usize)> {
+    let start = text
+        .char_indices()
+        .find(|(_, c)| !c.is_whitespace() && !matches!(c, '$' | '€' | '£' | '¥'))
+        .map(|(index, _)| index)?;
+    let rest = &text[start..];
+    let end = rest
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_digit() || *c == '.' || *c == ','))
+        .map(|(index, _)| index)
+        .unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    let token = rest[..end].replace(',', "");
+    token.parse::<f64>().ok().map(|value| (value, start + end))
 }
 
 /// The provider a model id belongs to: `nous:anthropic/claude` and `opencode-go:deepseek` both carry
@@ -369,6 +586,131 @@ mod tests {
         assert!(!belongs(&quiet, Some("nous"), "opencode-go"));
         // And an agent that says nothing either way still shows what it sent.
         assert!(belongs(&quiet, None, "opencode-go"));
+    }
+
+    #[test]
+    fn usage_window_rows_are_read_without_colons() {
+        // The stacked-bar layout Hermes sends for usage-window plans: no colon, a bar inside the
+        // label, `% used` after the number, and the credits balance in a separate line.
+        let block = lines(&[
+            "Ultra",
+            "Today  [|||||||   ]  24% used  ·  resets in 5h",
+            "This week  [||||      ]  40% used  ·  resets in 5d",
+            "Large models (monthly)  [|         ]  10% used  ·  resets in 20d",
+            "Top-up credits: $7.75",
+        ]);
+        assert_eq!(
+            limits(&block),
+            vec![
+                Limit {
+                    label: "Today".to_owned(),
+                    left: 76
+                },
+                Limit {
+                    label: "This week".to_owned(),
+                    left: 60
+                },
+                Limit {
+                    label: "Large models (monthly)".to_owned(),
+                    left: 90
+                },
+            ]
+        );
+        assert_eq!(
+            limits_figure(&limits(&block)),
+            Some("Limits: 76% (w:60% m:90%)".to_owned())
+        );
+        assert_eq!(
+            account_figure(
+                &limits(&block),
+                balance(&block).map(|(_, amount)| amount).as_deref()
+            ),
+            Some("Limits: 76% (w:60% m:90%) ($7.75)".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_credits_balance_sits_beside_the_limits_in_brackets() {
+        // Codex answers `Session`/`Weekly` plus a separate `Credits balance`; OpenRouter answers an
+        // API key quota plus credits. Both keep the limits in front and the money in brackets.
+        let codex = lines(&[
+            "\u{1f4c8} Account limits",
+            "Provider: openai-codex (Pro)",
+            "Session: 10% remaining (90% used) • resets in 4h",
+            "Weekly: 60% remaining (40% used) • resets in 2d",
+            "Credits balance: $12.50",
+        ]);
+        assert_eq!(
+            limits_figure(&limits(&codex)),
+            Some("Limits: 10% (w:60%)".to_owned())
+        );
+        assert_eq!(
+            account_figure(&limits(&codex), balance(&codex).map(|(_, a)| a).as_deref()),
+            Some("Limits: 10% (w:60%) ($12.50)".to_owned())
+        );
+
+        let openrouter = lines(&[
+            "\u{1f4c8} Account limits",
+            "Provider: openrouter",
+            "API key quota: 70% remaining (30% used) • $70.00 of $100.00 remaining • resets monthly",
+            "Credits balance: $289.08",
+            "API key usage: $12.50 total • $0.50 today • $2.00 this week • $8.00 this month",
+        ]);
+        assert_eq!(
+            limits(&openrouter),
+            vec![Limit {
+                label: "API key quota".to_owned(),
+                left: 70
+            }]
+        );
+        assert_eq!(
+            balance(&openrouter),
+            Some(("Credits balance".to_owned(), "$289.08".to_owned()))
+        );
+        assert_eq!(
+            account_figure(
+                &limits(&openrouter),
+                balance(&openrouter).map(|(_, a)| a).as_deref()
+            ),
+            Some("Limits: 70% ($289.08)".to_owned())
+        );
+    }
+
+    #[test]
+    fn counts_and_turnarounds_are_read_as_percent_left() {
+        let block = lines(&[
+            "Daily: 300/1000 requests",
+            "Weekly limit: 250 of 500 used",
+            "Monthly remaining: 40 / 100",
+        ]);
+        assert_eq!(
+            limits(&block),
+            vec![
+                Limit {
+                    label: "Daily".to_owned(),
+                    left: 70
+                },
+                Limit {
+                    label: "Weekly limit".to_owned(),
+                    left: 50
+                },
+                Limit {
+                    label: "Monthly remaining".to_owned(),
+                    left: 40
+                },
+            ]
+        );
+        assert_eq!(percent_left("75% used"), Some(25));
+        assert_eq!(percent_left("used: 30%"), Some(70));
+        assert_eq!(percent_left("remaining: 60%"), Some(60));
+        // `Left: 42%` without a window stays what the old balance reading expected.
+        assert_eq!(
+            balance(&lines(&["Weekly window", "Left: 42%"])),
+            Some(("Left".to_owned(), "42%".to_owned()))
+        );
+        // Money and extra-usage details are not limits or balances.
+        assert_eq!(limits(&lines(&["Extra usage: 3.00 / 10.00 USD"])), vec![]);
+        assert_eq!(balance(&lines(&["Top up: https://portal.example/1"])), None);
     }
 
     #[test]
