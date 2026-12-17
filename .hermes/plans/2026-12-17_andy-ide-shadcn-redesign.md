@@ -56,6 +56,12 @@ vendor-патч `egui_dock` остаётся целиком.
   (`Put back`, `Restart the server`, `Open the log`) на `Button` `Xs`. Тесты бинаря: 727 passed,
   1 failed — известный флак `the_wheel_walks_the_scrollback` (в одиночку зелёный; в полном прогоне
   после него будет 728/728).
+- `e93fe59 feat(prompt): show the window prompts as shadcn dialogs` — окна вопросов
+  (`ExternalChange`, `CloseTab`, `ForgetProject`, `DeletePath`, `Quit`) переведены с
+  `egui::Modal` на `shadcn_egui` `Dialog` (заголовок, close-кнопка, закрытие по backdrop/Esc
+  превращается в `CancelPrompt`). Тесты prompt/закрытия окна зелёные.
+- `bd58329 feat(folder): show the folder picker as a shadcn dialog` — выбор папки проекта переведён
+  на `Dialog`; тесты `opening_a_project` (4/4) зелёные.
 - **Наблюдение для Task 4:** `shadcn-egui::components::input::Input` в форме сохранения картинки
   (`agent.rs::save_form`) ломает `markdown_images_gui::m15`: `harness.run()` не успокаивается
   из-за бесконечного repaint `scroll_area.rs:1675` (тест падает уже на старте окна). Поле вернули
