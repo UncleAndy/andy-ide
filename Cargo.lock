@@ -254,6 +254,7 @@ dependencies = [
  "egui_commonmark",
  "egui_dock",
  "egui_kittest",
+ "epaint_default_fonts",
  "ide-agents",
  "ide-buffer",
  "ide-core",
@@ -270,6 +271,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shadcn-egui",
  "tempfile",
  "tracing",
  "tracing-subscriber",
@@ -5050,6 +5052,44 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "shadcn-egui"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e54f09c91c4af6281aeef0955dcc05e5e67916ce848bd45a3cbb78f2e9e973e"
+dependencies = [
+ "egui",
+ "log",
+ "shadcn-egui-core",
+ "shadcn-egui-font-inter",
+ "shadcn-egui-icons-lucide",
+ "skrifa",
+]
+
+[[package]]
+name = "shadcn-egui-core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68a7e835d0186168660ba9e9375c971af2657432651fbf8c7660c48d61c4608c"
+
+[[package]]
+name = "shadcn-egui-font-inter"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f288497d89249ce40b67514f439a33ab0dec730197a9a577facc242e616c7d96"
+dependencies = [
+ "shadcn-egui-core",
+]
+
+[[package]]
+name = "shadcn-egui-icons-lucide"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59d184ff1a2b18dae935ba12eae9d106a98dae06a782fc0f5b082c97e4eae402"
+dependencies = [
+ "shadcn-egui-core",
 ]
 
 [[package]]

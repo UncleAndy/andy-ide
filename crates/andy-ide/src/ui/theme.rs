@@ -9,6 +9,10 @@
 
 use egui::Color32;
 use ide_core::Theme;
+use shadcn_egui::{
+    FontFiles, FontKind, FontSource, Metrics as ShadcnMetrics, Palette as ShadcnPalette,
+    Style as ShadcnStyle, Theme as ShadcnTheme,
+};
 
 /// The window behind the panels.
 const WINDOW: Color32 = Color32::from_rgb(0xE3, 0xE6, 0xEB);
@@ -23,21 +27,10 @@ const LINE: Color32 = Color32::from_rgb(0xC3, 0xC9, 0xD2);
 /// The menu bar across the top: the band a person reaches for first, a step darker than a panel,
 /// the way a window's own menu strip is.
 const MENU: Color32 = Color32::from_rgb(0xE1, 0xE5, 0xEA);
-/// The strip the tabs stand on: the colour of the panels under it, not a band of its own. The space
-/// beside the tabs used to be the brightest colour in the window, and darkening it a step too far
-/// made the whole bar read as a separate, heavy thing.
-const BAR: Color32 = PANEL;
 /// A tab that is not in front — a shade below the strip, so it is still seen as a tab — and the same
 /// tab under the pointer, and the tab in front, which stands a shade above the strip.
 const TAB: Color32 = Color32::from_rgb(0xE7, 0xEB, 0xF0);
 const TAB_HOVER: Color32 = Color32::from_rgb(0xF4, 0xF6, 0xF9);
-/// The tab in front is the colour of the page it opens — the editor's own paper — as it is in the
-/// standard's light theme.
-const TAB_ACTIVE: Color32 = PAPER;
-/// What a person picked, what the pointer is on, and what is being pressed.
-const SELECTION: Color32 = Color32::from_rgb(0xC7, 0xDB, 0xF4);
-const HOVER: Color32 = Color32::from_rgb(0xDD, 0xE2, 0xE9);
-const PRESSED: Color32 = Color32::from_rgb(0xCD, 0xD4, 0xDE);
 const LINK: Color32 = Color32::from_rgb(0x1B, 0x5E, 0xA8);
 
 /// VS Code's own dark theme, which this window follows: the editor's paper, the panels beside it,
@@ -51,7 +44,6 @@ const DARK_FAINT: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x2E);
 const DARK_LINE: Color32 = Color32::from_rgb(0x3C, 0x3C, 0x3C);
 const DARK_MENU: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
 const DARK_TAB: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2D);
-const DARK_SELECTION: Color32 = Color32::from_rgb(0x26, 0x4F, 0x78);
 const DARK_HOVER: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x2E);
 const DARK_TEXT: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
 const DARK_LINK: Color32 = Color32::from_rgb(0x37, 0x94, 0xFF);
@@ -63,137 +55,227 @@ pub const STATUS: Color32 = Color32::from_rgb(0x00, 0x7A, 0xCC);
 /// The words on it.
 pub const STATUS_TEXT: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 
-/// The colours the window is drawn in.
-pub fn visuals(theme: Theme) -> egui::Visuals {
-    match theme {
-        Theme::Dark => {
-            let mut visuals = egui::Visuals::dark();
-            visuals.window_fill = DARK_PAPER;
-            visuals.panel_fill = DARK_PANEL;
-            visuals.faint_bg_color = DARK_FAINT;
-            visuals.extreme_bg_color = DARK_PAPER;
-            visuals.code.bg_color = DARK_FAINT;
-            visuals.hyperlink_color = DARK_LINK;
-            visuals.window_stroke.color = DARK_LINE;
-            visuals.override_text_color = Some(DARK_TEXT);
-            visuals.widgets.noninteractive.bg_stroke.color = DARK_LINE;
-            visuals.widgets.noninteractive.bg_fill = DARK_PANEL;
-            visuals.widgets.noninteractive.weak_bg_fill = DARK_PANEL;
-            visuals.widgets.inactive.weak_bg_fill = DARK_PANEL;
-            visuals.widgets.inactive.bg_stroke.color = DARK_LINE;
-            visuals.widgets.hovered.weak_bg_fill = DARK_HOVER;
-            visuals.widgets.hovered.bg_stroke.color = DARK_LINE;
-            visuals.widgets.active.weak_bg_fill = DARK_SELECTION;
-            visuals.selection.bg_fill = DARK_SELECTION;
-            visuals.selection.stroke.color = DARK_TEXT;
-            visuals
-        }
-        Theme::Light => {
-            let mut visuals = egui::Visuals::light();
-            visuals.window_fill = WINDOW;
-            visuals.panel_fill = PANEL;
-            visuals.faint_bg_color = FAINT;
-            visuals.extreme_bg_color = PAPER;
-            visuals.code.bg_color = FAINT;
-            visuals.hyperlink_color = LINK;
-            visuals.window_stroke.color = LINE;
-            // A separator, a frame, the outline of a widget: one line, not a hairline of white.
-            visuals.widgets.noninteractive.bg_stroke.color = LINE;
-            visuals.widgets.noninteractive.bg_fill = PANEL;
-            visuals.widgets.noninteractive.weak_bg_fill = PANEL;
-            // A button rests a shade off the panel and comes forward under the pointer.
-            visuals.widgets.inactive.weak_bg_fill = PANEL;
-            visuals.widgets.inactive.bg_stroke.color = LINE;
-            visuals.widgets.hovered.weak_bg_fill = HOVER;
-            visuals.widgets.hovered.bg_stroke.color = LINE;
-            visuals.widgets.active.weak_bg_fill = PRESSED;
-            visuals.selection.bg_fill = SELECTION;
-            visuals.selection.stroke.color = LINK;
-            visuals
-        }
+/// The shadcn palette for each of the window's themes. The first integration keeps the
+/// familiar VS Code surfaces of andy-ide and moves their meaning onto the shadcn tokens;
+/// a later styling task can change the token values without touching the panels.
+fn light_palette() -> ShadcnPalette {
+    ShadcnPalette {
+        background: PANEL,
+        foreground: Color32::from_gray(0x50),
+        card: WINDOW,
+        card_foreground: Color32::from_gray(0x50),
+        popover: MENU,
+        popover_foreground: Color32::from_gray(0x50),
+        primary: LINK,
+        primary_foreground: Color32::WHITE,
+        secondary: TAB,
+        secondary_foreground: Color32::from_gray(0x50),
+        muted: FAINT,
+        muted_foreground: Color32::from_rgb(0x5C, 0x66, 0x75),
+        accent: TAB_HOVER,
+        accent_foreground: Color32::from_rgb(0x17, 0x1A, 0x1E),
+        destructive: Color32::from_rgb(0xB4, 0x23, 0x18),
+        destructive_foreground: Color32::WHITE,
+        border: LINE,
+        input: PAPER,
+        ring: LINK,
+        chart: [
+            LINK,
+            Color32::from_rgb(0x2E, 0x7D, 0x32),
+            Color32::from_rgb(0x6A, 0x1B, 0x9A),
+            Color32::from_rgb(0xED, 0x6C, 0x02),
+            Color32::from_rgb(0x00, 0x79, 0x6B),
+        ],
     }
 }
 
-/// The fill of the menu bar: a band of its own in both themes, the way a desktop paints the strip
-/// a window's commands stand on.
-pub fn menu_fill(theme: Theme) -> Color32 {
-    match theme {
-        Theme::Dark => DARK_MENU,
-        Theme::Light => MENU,
+fn dark_palette() -> ShadcnPalette {
+    ShadcnPalette {
+        background: DARK_PANEL,
+        foreground: DARK_TEXT,
+        card: DARK_PAPER,
+        card_foreground: DARK_TEXT,
+        popover: DARK_MENU,
+        popover_foreground: DARK_TEXT,
+        primary: DARK_LINK,
+        primary_foreground: Color32::from_rgb(0x10, 0x14, 0x18),
+        secondary: DARK_TAB,
+        secondary_foreground: DARK_TEXT,
+        muted: DARK_FAINT,
+        muted_foreground: Color32::from_rgb(0xA0, 0xA0, 0xA0),
+        accent: DARK_HOVER,
+        accent_foreground: DARK_TEXT,
+        destructive: Color32::from_rgb(0xF1, 0x4C, 0x4C),
+        destructive_foreground: Color32::from_rgb(0x10, 0x14, 0x18),
+        border: DARK_LINE,
+        input: DARK_PAPER,
+        ring: DARK_LINK,
+        chart: [
+            DARK_LINK,
+            Color32::from_rgb(0x73, 0xC9, 0x91),
+            Color32::from_rgb(0xC5, 0x86, 0xC0),
+            Color32::from_rgb(0xD7, 0xBA, 0x7D),
+            Color32::from_rgb(0x4E, 0xC9, 0xB0),
+        ],
     }
+}
+
+/// The palette of a window theme, for panels and the dock that read colours directly.
+pub fn palette(theme: Theme) -> ShadcnPalette {
+    match theme {
+        Theme::Dark => dark_palette(),
+        Theme::Light => light_palette(),
+    }
+}
+
+/// The body face the window has always used. shadcn's installer puts its own body first
+/// in `Proportional`; naming egui's Ubuntu-Light here keeps the geometry and the look of
+/// existing hand-tuned panels until the typography stage deliberately changes them.
+static WINDOW_BODY: FontFiles = FontFiles {
+    name: "ubuntu-light",
+    kind: FontKind::Sans,
+    source: FontSource::Static {
+        regular: epaint_default_fonts::UBUNTU_LIGHT,
+        medium: None,
+        semibold: None,
+        bold: None,
+    },
+    y_offset_factor: 0.0,
+    license: "Ubuntu Font Licence 1.0",
+};
+
+/// The shadcn theme the window uses: the dense `mira` style, our two palettes and a
+/// small radius. The type sizes stay the desktop's existing scale; the kit's own
+/// defaults (14 px body, 20 px heading) are larger and would move every measured row.
+pub fn shadcn_theme() -> ShadcnTheme {
+    let mut theme = ShadcnTheme::new(ShadcnStyle::mira(), light_palette(), dark_palette(), 6.0)
+        .fonts(&WINDOW_BODY, None);
+    theme.metrics = ShadcnMetrics {
+        text_xs: 9.0,
+        text_sm: 13.0,
+        text_mono: 13.0,
+        text_heading: 18.0,
+        line_xs: 12.0,
+        line_sm: 18.0,
+        line_base: 22.0,
+        line_lg: 24.0,
+        ..ShadcnMetrics::default()
+    };
+    theme
+}
+
+/// Installs the theme once, on the context, before the first pass (or at the first draw
+/// in a headless harness). `apply_with_fonts` keeps our DejaVu/OpenMoji fallbacks behind
+/// the theme's Inter; `metrics` restores the desktop density shadcn does not know about.
+pub fn apply(ctx: &egui::Context, theme: Theme) {
+    ctx.set_theme(match theme {
+        Theme::Dark => egui::ThemePreference::Dark,
+        Theme::Light => egui::ThemePreference::Light,
+    });
+    shadcn_theme().apply_with_fonts(ctx, crate::ui::fonts_with_fallback());
+    ctx.all_styles_mut(metrics);
+}
+
+/// A light/dark switch does not reinstall the theme: both modes were installed by
+/// [`apply`], so only egui's preference changes. Called every frame, it does nothing
+/// when the preference already matches the configuration.
+pub fn sync_mode(ctx: &egui::Context, theme: Theme) {
+    let wanted = match theme {
+        Theme::Dark => egui::ThemePreference::Dark,
+        Theme::Light => egui::ThemePreference::Light,
+    };
+    if ctx.options(|options| options.theme_preference) != wanted {
+        ctx.set_theme(wanted);
+    }
+}
+
+/// The colours the window is drawn in. These are the same tokens the shadcn theme
+/// installs, so panels that paint from `ui.visuals()` and panels that paint from
+/// [`palette`] stay on one system.
+pub fn visuals(theme: Theme) -> egui::Visuals {
+    let palette = palette(theme);
+    let dark = matches!(theme, Theme::Dark);
+    let mut visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    let hairline = 1.0;
+    visuals.window_fill = palette.card;
+    visuals.panel_fill = palette.background;
+    visuals.faint_bg_color = palette.muted;
+    visuals.extreme_bg_color = palette.input;
+    visuals.code.bg_color = palette.muted;
+    visuals.hyperlink_color = palette.primary;
+    visuals.window_stroke = egui::Stroke::new(hairline, palette.border);
+    visuals.override_text_color = Some(palette.foreground);
+    visuals.selection.bg_fill = palette.primary.gamma_multiply(0.35);
+    visuals.selection.stroke = egui::Stroke::new(hairline, palette.ring);
+    visuals.text_cursor.stroke = egui::Stroke::new(1.0, palette.foreground);
+    visuals.widgets.noninteractive.bg_fill = palette.background;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(hairline, palette.border);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(hairline, palette.foreground);
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.bg_fill = palette.secondary;
+        widget.weak_bg_fill = palette.secondary;
+        widget.bg_stroke = egui::Stroke::new(hairline, palette.border);
+        widget.fg_stroke = egui::Stroke::new(hairline, palette.foreground);
+        widget.corner_radius = egui::CornerRadius::same(6);
+    }
+    for widget in [&mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+        widget.bg_fill = palette.accent;
+        widget.weak_bg_fill = palette.accent;
+    }
+    visuals
+}
+
+/// The fill of the menu bar: the popover token, the band a window's own menu strip
+/// stands on in shadcn.
+pub fn menu_fill(theme: Theme) -> Color32 {
+    palette(theme).popover
 }
 
 /// The fill of the strip the tabs stand on.
 pub fn tab_bar_fill(theme: Theme) -> Color32 {
-    match theme {
-        Theme::Dark => DARK_PANEL,
-        Theme::Light => BAR,
-    }
+    palette(theme).background
 }
 
-/// The look of the dock: the tab bar, the tabs and the body under them.
-///
-/// egui_dock paints the tab bar in `extreme_bg_color`, which is the white of a text field, and the
-/// body in the window fill; in the light theme that left the space beside the tabs as the brightest
-/// thing on screen. The light theme gets the strip and the tabs from here, the dark one egui's own.
+/// The look of the dock: the tab bar, the tabs and the body under them, taken from
+/// the shadcn tokens so the dock follows the same palette as the panels beside it.
 pub fn dock_style(style: &egui::Style, theme: Theme) -> egui_dock::Style {
+    let palette = palette(theme);
     let mut dock = egui_dock::Style::from_egui(style);
-    // The strip is the same grey in both themes; for the dark one that is egui's own colour.
     dock.tab_bar.bg_fill = tab_bar_fill(theme);
-    if theme == Theme::Dark {
-        dock.tab.tab_body.bg_fill = DARK_PANEL;
-        dock.tab.inactive.bg_fill = DARK_TAB;
-        dock.tab.inactive_with_kb_focus.bg_fill = DARK_TAB;
-        dock.tab.hovered.bg_fill = DARK_TAB;
-        dock.tab.active.bg_fill = DARK_PAPER;
-        dock.tab.focused.bg_fill = DARK_PAPER;
-        dock.tab.active_with_kb_focus.bg_fill = DARK_PAPER;
-        dock.tab.focused_with_kb_focus.bg_fill = DARK_PAPER;
-        for tab in [
-            &mut dock.tab.inactive,
-            &mut dock.tab.inactive_with_kb_focus,
-            &mut dock.tab.hovered,
-        ] {
-            tab.outline_color = DARK_LINE;
-            tab.text_color = Color32::from_rgb(0x96, 0x96, 0x96);
-        }
-        for tab in [
-            &mut dock.tab.active,
-            &mut dock.tab.focused,
-            &mut dock.tab.active_with_kb_focus,
-            &mut dock.tab.focused_with_kb_focus,
-        ] {
-            tab.outline_color = DARK_LINE;
-            tab.text_color = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-        }
+    dock.tab_bar.hline_color = palette.border;
+    dock.tab.tab_body.bg_fill = palette.background;
+    dock.tab.inactive.bg_fill = palette.secondary;
+    dock.tab.inactive_with_kb_focus.bg_fill = palette.secondary;
+    dock.tab.hovered.bg_fill = palette.accent;
+    dock.tab.active.bg_fill = palette.input;
+    dock.tab.focused.bg_fill = palette.input;
+    dock.tab.active_with_kb_focus.bg_fill = palette.input;
+    dock.tab.focused_with_kb_focus.bg_fill = palette.input;
+    for tab in [
+        &mut dock.tab.inactive,
+        &mut dock.tab.inactive_with_kb_focus,
+        &mut dock.tab.hovered,
+    ] {
+        tab.outline_color = palette.border;
+        tab.text_color = palette.muted_foreground;
     }
-    if theme == Theme::Light {
-        dock.tab_bar.hline_color = LINE;
-        dock.tab.tab_body.bg_fill = PANEL;
-        dock.tab.inactive.bg_fill = TAB;
-        dock.tab.inactive_with_kb_focus.bg_fill = TAB;
-        dock.tab.hovered.bg_fill = TAB_HOVER;
-        dock.tab.active.bg_fill = TAB_ACTIVE;
-        dock.tab.focused.bg_fill = TAB_ACTIVE;
-        dock.tab.active_with_kb_focus.bg_fill = TAB_ACTIVE;
-        dock.tab.focused_with_kb_focus.bg_fill = TAB_ACTIVE;
-        for tab in [
-            &mut dock.tab.inactive,
-            &mut dock.tab.inactive_with_kb_focus,
-            &mut dock.tab.hovered,
-        ] {
-            tab.outline_color = LINE;
-            tab.text_color = Color32::from_rgb(0x3C, 0x42, 0x4A);
-        }
-        for tab in [
-            &mut dock.tab.active,
-            &mut dock.tab.focused,
-            &mut dock.tab.active_with_kb_focus,
-            &mut dock.tab.focused_with_kb_focus,
-        ] {
-            tab.outline_color = LINE;
-            tab.text_color = Color32::from_rgb(0x17, 0x1A, 0x1E);
-        }
+    for tab in [
+        &mut dock.tab.active,
+        &mut dock.tab.focused,
+        &mut dock.tab.active_with_kb_focus,
+        &mut dock.tab.focused_with_kb_focus,
+    ] {
+        tab.outline_color = palette.border;
+        tab.text_color = palette.foreground;
     }
     dock
 }
@@ -215,6 +297,9 @@ pub fn metrics(style: &mut egui::Style) {
     style.spacing.item_spacing = egui::vec2(8.0, 3.0);
     style.spacing.interact_size = egui::vec2(40.0, 18.0);
     style.spacing.button_padding = egui::vec2(8.0, 3.0);
+    // shadcn zeroes the window margin for its own dialogs; the desktop's panels and
+    // their 6-point inset are measured against egui's margin.
+    style.spacing.window_margin = egui::Margin::same(6);
     style.spacing.menu_margin = egui::Margin::same(4);
     style.spacing.indent = 16.0;
     style.spacing.scroll.bar_width = 10.0;

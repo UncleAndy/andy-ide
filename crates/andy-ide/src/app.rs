@@ -294,10 +294,13 @@ impl App {
         // drawing left behind, and a reset placed first would make it always false.
         self.state.agent.shown = false;
         if !self.state.fonts_set {
-            // Once per window: egui rebuilds its atlas when the fonts change, so this belongs to
-            // the first frame and to no other.
+            // Once per window: the shadcn theme installs fonts, colours, type scale and the
+            // desktop metrics together. It must not run every frame: that would undo style
+            // writes made anywhere else in the window.
             self.state.fonts_set = true;
-            ui.ctx().set_fonts(crate::ui::fonts_with_fallback());
+            crate::ui::theme::apply(ui.ctx(), self.state.config.theme);
+        } else {
+            crate::ui::theme::sync_mode(ui.ctx(), self.state.config.theme);
         }
         if !self.zoom_applied {
             self.zoom_applied = true;
@@ -385,13 +388,8 @@ impl App {
                 crate::ui::status::bar(ui, &self.state);
             });
 
-        // The theme reaches both the widgets and the text area. The light theme is not egui's own:
-        // its window, its panels and its editor would all be white, and a person cannot see where one
-        // ends and the next begins (see `ui::theme`).
-        ui.ctx()
-            .set_visuals(crate::ui::theme::visuals(self.state.config.theme));
-        // The sizes, once per frame and in one place: egui's own are smaller than a desktop's.
-        ui.ctx().all_styles_mut(crate::ui::theme::metrics);
+        // The theme was installed once at the top of the frame (or by `ui::theme::apply` from the
+        // app creator); do not rewrite visuals here, or the shadcn theme would be undone every frame.
 
         // A network command of the git panel is answered once a frame, and the frames come from the
         // window: the panel polls only while it is the tab in front, so a push started in `Git` and
