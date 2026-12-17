@@ -375,16 +375,20 @@ impl App {
         if let Some(root) = self.state.switch_asked.take() {
             self.switch_project(&root, now);
         }
-        // The status bar is the one band of the window that is colour rather than paper, the way a
-        // desktop draws it: the accent blue under both themes, and the words on it in white.
+        // The status bar is a neutral band like the menu; colour belongs to the statuses,
+        // not to the whole strip of the window.
+        let status_theme = self.state.config.theme;
+        let status_frame = egui::Frame::side_top_panel(ui.style())
+            .fill(crate::ui::theme::status_fill(status_theme))
+            .stroke(egui::Stroke::new(
+                1.0,
+                crate::ui::theme::palette(status_theme).border,
+            ));
         egui::Panel::bottom("status_bar")
-            .frame(
-                egui::Frame::side_top_panel(ui.style())
-                    .fill(crate::ui::theme::STATUS)
-                    .stroke(egui::Stroke::NONE),
-            )
+            .frame(status_frame)
             .show(ui, |ui| {
-                ui.visuals_mut().override_text_color = Some(crate::ui::theme::STATUS_TEXT);
+                ui.visuals_mut().override_text_color =
+                    Some(crate::ui::theme::status_text(status_theme));
                 crate::ui::status::bar(ui, &self.state);
             });
 

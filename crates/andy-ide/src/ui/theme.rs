@@ -46,12 +46,16 @@ const DARK_HOVER: Color32 = Color32::from_rgb(0x29, 0x38, 0x4F);
 const DARK_TEXT: Color32 = Color32::from_rgb(0xDC, 0xE7, 0xF8);
 const DARK_LINK: Color32 = Color32::from_rgb(0x7A, 0xA2, 0xF7);
 
-/// The status bar, in both themes: `statusBar.background` of VS Code, which is the same accent
-/// blue under the light theme as under the dark one — the one band of the window that is colour
-/// rather than paper.
-pub const STATUS: Color32 = Color32::from_rgb(0x00, 0x7A, 0xCC);
-/// The words on it.
-pub const STATUS_TEXT: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+/// The status bar is a neutral band like the menu, not a blue stripe: it reads against the
+/// panels in both themes and leaves colour to the statuses themselves.
+pub fn status_fill(theme: Theme) -> Color32 {
+    palette(theme).popover
+}
+
+/// The words on the status bar.
+pub fn status_text(theme: Theme) -> Color32 {
+    palette(theme).foreground
+}
 
 /// The shadcn palette for each of the window's themes. The first integration keeps the
 /// familiar VS Code surfaces of andy-ide and moves their meaning onto the shadcn tokens;
@@ -448,6 +452,24 @@ mod tests {
                     contrast(colour, background)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_status_bar_stands_off_the_panels_and_reads_clearly() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let visuals = visuals(theme);
+            let fill = status_fill(theme);
+            let ink = status_text(theme);
+            assert_ne!(
+                fill, visuals.panel_fill,
+                "the status bar is a panel in {theme:?}"
+            );
+            assert!(
+                contrast(ink, fill) >= 4.5,
+                "the status bar reads {:.2}:1 in {theme:?}",
+                contrast(ink, fill)
+            );
         }
     }
 
