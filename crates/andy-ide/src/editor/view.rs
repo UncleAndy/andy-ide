@@ -446,7 +446,7 @@ pub fn ui(ui: &mut Ui, buffer: &mut EditorBuffer, palette: Palette, marks: &[Lin
             ui.data(|data| data.get_temp(blinking)).unwrap_or(now)
         };
         let lit = moved || caret_lit(now - since);
-        ui.data_mut(|data| data.insert_temp(Id::new("andy-ide-caret-lit"), lit));
+        ui.data_mut(|data| data.insert_temp(Id::unique("andy-ide-caret-lit"), lit));
         // A window that is otherwise idle does not repaint, so the caret has to
         // ask for the frame in which its state turns over.
         let interval = if moved {
@@ -501,7 +501,7 @@ pub fn ui(ui: &mut Ui, buffer: &mut EditorBuffer, palette: Palette, marks: &[Lin
         // spans the whole content and would make any caret look visible.
         ui.data_mut(|data| {
             data.insert_temp(
-                Id::new("andy-ide-caret-on-screen"),
+                Id::unique("andy-ide-caret-on-screen"),
                 (caret_pos, ui.clip_rect()),
             );
         });
@@ -522,14 +522,15 @@ pub fn ui(ui: &mut Ui, buffer: &mut EditorBuffer, palette: Palette, marks: &[Lin
             let clip = ui.clip_rect();
             let centred = clip.contains(caret_pos)
                 && (caret_pos.y - clip.center().y).abs() <= clip.height() / 6.0;
-            let was_y: Option<f32> = ui.data(|data| data.get_temp(Id::new("andy-ide-reveal-last")));
+            let was_y: Option<f32> =
+                ui.data(|data| data.get_temp(Id::unique("andy-ide-reveal-last")));
             let stuck = was_y.is_some_and(|y| (y - caret_pos.y).abs() < 0.5);
             let scrolled_away =
                 drag_scrolled || ui.input(|input| input.smooth_scroll_delta != egui::Vec2::ZERO);
             if centred || stuck || scrolled_away {
                 buffer.reveal_done();
             }
-            ui.data_mut(|data| data.insert_temp(Id::new("andy-ide-reveal-last"), caret_pos.y));
+            ui.data_mut(|data| data.insert_temp(Id::unique("andy-ide-reveal-last"), caret_pos.y));
         }
         if pull && !drag_scrolled {
             // A jump from elsewhere lands the caret in the middle third of the
@@ -961,7 +962,7 @@ fn draw_signature_help(
     if pos.x + WIDTH > screen.right() {
         pos.x = (screen.right() - WIDTH - 4.0).max(screen.left());
     }
-    egui::Area::new(egui::Id::new("signature_help"))
+    egui::Area::new(egui::Id::unique("signature_help"))
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -1005,7 +1006,7 @@ fn draw_completions(ctx: &egui::Context, at: Pos2, row_h: f32, view: &crate::ui:
     if pos.x + WIDTH > screen.right() {
         pos.x = (screen.right() - WIDTH - 4.0).max(screen.left());
     }
-    egui::Area::new(egui::Id::new("completion_list"))
+    egui::Area::new(egui::Id::unique("completion_list"))
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -1179,6 +1180,7 @@ fn push_section(job: &mut LayoutJob, text: &str, color: Color32, font: &FontId, 
     job.text.push_str(&expanded);
     job.sections.push(LayoutSection {
         leading_space: 0.0,
+        wrap_indent: 0.0,
         byte_range: ByteIndex(start)..ByteIndex(job.text.len()),
         format: TextFormat {
             font_id: font.clone(),

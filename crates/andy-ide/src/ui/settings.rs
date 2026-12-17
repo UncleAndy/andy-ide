@@ -132,7 +132,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, dock: &mut egui_dock::Doc
     let room = room_for(ctx.content_rect().size());
     let body = (room.y - FOOT).max(120.0);
     let mut close = false;
-    Modal::new(Id::new("andy-ide-settings")).show(ctx, |ui| {
+    Modal::new(Id::unique("andy-ide-settings")).show(ctx, |ui| {
         // Both bounds, not only the least: the modal's area hands the content the size it had on the
         // last frame, so a dialog that says only how small it may be keeps the size it had before the
         // scale changed — and, being centred, hangs off the top of a window that just got smaller.

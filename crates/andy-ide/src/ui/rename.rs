@@ -118,7 +118,7 @@ impl Rename {
         } else {
             format!("rename {}", self.old_name)
         };
-        Modal::new(Id::new("rename_modal")).show(ctx, |ui| {
+        Modal::new(Id::unique("rename_modal")).show(ctx, |ui| {
             ui.set_min_width(460.0);
             ui.heading(title);
             if self.preview {
@@ -143,7 +143,8 @@ impl Rename {
                     }
                 });
             } else {
-                let field = ui.text_edit_singleline(&mut self.name);
+                let field =
+                    ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("New name"));
                 if !self.focus {
                     self.focus = true;
                     field.request_focus();

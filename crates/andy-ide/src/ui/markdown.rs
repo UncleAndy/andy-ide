@@ -453,7 +453,7 @@ fn column_widths(ui: &Ui, table: &Table, columns: usize, gap: f32) -> Vec<f32> {
 fn cell_measures(ui: &Ui, cell: &str) -> (f32, f32) {
     let body = egui::TextStyle::Body.resolve(ui.style());
     let words = words_of(cell);
-    let id = egui::Id::new("andy-ide-table-cell")
+    let id = egui::Id::unique("andy-ide-table-cell")
         .with(body.size.to_bits())
         .with(cell.trim());
     if let Some(kept) = ui.ctx().data(|data| data.get_temp::<(f32, f32)>(id)) {

@@ -194,7 +194,7 @@ impl Results {
         let mut answer = None;
         let mut open = self.open;
 
-        Modal::new(egui::Id::new("andy-ide-results")).show(ctx, |ui| {
+        Modal::new(egui::Id::unique("andy-ide-results")).show(ctx, |ui| {
             ui.set_width(640.0);
             ui.horizontal(|ui| {
                 let heading = match &self.title {

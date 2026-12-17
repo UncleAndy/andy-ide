@@ -128,7 +128,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) -> Option<Wanted> {
     if state.palette.pick >= rows.len() {
         state.palette.pick = rows.len().saturating_sub(1);
     }
-    egui::Modal::new(egui::Id::new("andy-ide-palette")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("andy-ide-palette")).show(ctx, |ui| {
         ui.set_min_width(520.0);
         let field = ui.add(
             egui::TextEdit::singleline(&mut state.palette.query)

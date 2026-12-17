@@ -160,7 +160,7 @@ impl SymbolSearch {
         let enter = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter));
         let escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape));
 
-        egui::Modal::new(egui::Id::new("andy-ide-symbols")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("andy-ide-symbols")).show(ctx, |ui| {
             ui.set_width(620.0);
             ui.horizontal(|ui| {
                 ui.label("Symbol");

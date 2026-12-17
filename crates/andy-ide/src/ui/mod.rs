@@ -170,7 +170,7 @@ impl TabViewer for Viewer<'_> {
     type Tab = Tab;
 
     fn id(&mut self, tab: &mut Tab) -> Id {
-        Id::new(*tab)
+        Id::unique(*tab)
     }
 
     fn title(&mut self, tab: &mut Tab) -> WidgetText {

@@ -72,7 +72,7 @@ impl Preview {
                 super::markdown::written(
                     ui,
                     cache,
-                    egui::Id::new("markdown-preview-text"),
+                    egui::Id::unique("markdown-preview-text"),
                     &self.shown,
                 );
             });

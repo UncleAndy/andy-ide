@@ -427,7 +427,7 @@ impl App {
             {
                 let room = ui.available_rect_before_wrap();
                 ui.ctx()
-                    .data_mut(|data| data.insert_temp(egui::Id::new("dock_start"), room));
+                    .data_mut(|data| data.insert_temp(egui::Id::unique("dock_start"), room));
             }
             DockArea::new(&mut self.dock)
                 .style(style)
@@ -2897,7 +2897,7 @@ mod caret_visibility_tests {
             let _ = harness.frame(Vec::new());
             let on_screen: Option<(egui::Pos2, egui::Rect)> = harness
                 .ctx
-                .data(|data| data.get_temp(egui::Id::new("andy-ide-caret-on-screen")));
+                .data(|data| data.get_temp(egui::Id::unique("andy-ide-caret-on-screen")));
             if let Some((caret, clip)) = on_screen
                 && clip.contains(caret)
             {
@@ -2907,7 +2907,7 @@ mod caret_visibility_tests {
         let (caret, clip) = seen.unwrap_or_else(|| {
             let last: Option<(egui::Pos2, egui::Rect)> = harness
                 .ctx
-                .data(|data| data.get_temp(egui::Id::new("andy-ide-caret-on-screen")));
+                .data(|data| data.get_temp(egui::Id::unique("andy-ide-caret-on-screen")));
             panic!("the restored caret never came into sight: the view says {last:?}");
         });
         assert!(
@@ -2926,7 +2926,7 @@ mod caret_visibility_tests {
             let _ = harness.frame(Vec::new());
             let on_screen: Option<(egui::Pos2, egui::Rect)> = harness
                 .ctx
-                .data(|data| data.get_temp(egui::Id::new("andy-ide-caret-on-screen")));
+                .data(|data| data.get_temp(egui::Id::unique("andy-ide-caret-on-screen")));
             if let Some((caret, clip)) = on_screen
                 && clip.contains(caret)
             {
@@ -2938,7 +2938,7 @@ mod caret_visibility_tests {
         }
         let last: Option<(egui::Pos2, egui::Rect)> = harness
             .ctx
-            .data(|data| data.get_temp(egui::Id::new("andy-ide-caret-on-screen")));
+            .data(|data| data.get_temp(egui::Id::unique("andy-ide-caret-on-screen")));
         Err(format!(
             "the caret never came into sight: the view says {last:?}"
         ))
@@ -2992,7 +2992,7 @@ mod caret_visibility_tests {
             let _ = harness.frame(Vec::new());
             let on_screen: Option<(egui::Pos2, egui::Rect)> = harness
                 .ctx
-                .data(|data| data.get_temp(egui::Id::new("andy-ide-caret-on-screen")));
+                .data(|data| data.get_temp(egui::Id::unique("andy-ide-caret-on-screen")));
             if let Some(pair) = on_screen {
                 last = Some(pair);
             }

@@ -14,7 +14,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         return;
     };
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::new("andy-ide-prompt")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("andy-ide-prompt")).show(ctx, |ui| {
         ui.set_width(420.0);
         match &prompt {
             Prompt::ExternalChange { path } => {

@@ -21,7 +21,7 @@ use ide_agents::{AgentCommand, Model};
 /// came out as a line of code. Whoever asks for a copy says so here, and the editor leaves that
 /// frame's copy to them.
 pub fn copy_claim(frame: u64) -> egui::Id {
-    egui::Id::new(("the conversation's copy", frame))
+    egui::Id::unique(("the conversation's copy", frame))
 }
 
 /// Whether any text is selected in the conversation: a selectable label in the transcript,
@@ -155,7 +155,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     // own text edit, which knows `Ctrl+V` and `Ctrl+C` and neither Insert habit. So the panel turns
     // both into what that field does read, while the field holds the keyboard. The field's id is the
     // one `input` gives it.
-    if ui.memory(|memory| memory.has_focus(egui::Id::new("agent-message"))) {
+    if ui.memory(|memory| memory.has_focus(egui::Id::unique("agent-message"))) {
         let paste = ui
             .ctx()
             .input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Insert));
@@ -456,7 +456,7 @@ fn waiting_card(
             if card.free_text {
                 // Nothing to choose between: the answer is written, and `Enter` answers the
                 // question the way it sends a message in the field under the conversation.
-                let here = egui::Id::new("agent-answer");
+                let here = egui::Id::unique("agent-answer");
                 // The key is read before the field is drawn: a field of one line hands the focus
                 // back on `Enter`, and by the time it has drawn itself the key is spent.
                 let answered =
@@ -652,7 +652,7 @@ fn models(ui: &mut Ui, state: &mut AppState) {
     let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let margins = ui.spacing().menu_margin.sum().y;
     let height = (rows as f32 * row + margins).min(limit);
-    let area = egui::Area::new(egui::Id::new("agent-model-list"))
+    let area = egui::Area::new(egui::Id::unique("agent-model-list"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(egui::pos2(anchor.left(), anchor.top() - 4.0))
@@ -805,7 +805,7 @@ fn sessions(ui: &mut Ui, state: &mut AppState) {
     let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let margins = ui.spacing().menu_margin.sum().y;
     let height = ((rows.len() + 2) as f32 * row + margins).min(limit);
-    let area = egui::Area::new(egui::Id::new("agent-session-list"))
+    let area = egui::Area::new(egui::Id::unique("agent-session-list"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(egui::pos2(anchor.left(), anchor.top() - 4.0))
@@ -1315,13 +1315,20 @@ fn header(ui: &mut Ui, state: &mut AppState) {
             .clone()
             .unwrap_or_else(|| "no agent".to_owned());
         let mut named = chosen.clone();
-        egui::ComboBox::from_id_salt("agent-choice")
+        let choice = egui::ComboBox::from_id_salt("agent-choice")
             .selected_text(chosen.clone())
             .show_ui(ui, |ui| {
                 for agent in &state.agent.registry.agents {
                     ui.selectable_value(&mut named, agent.name.clone(), &agent.name);
                 }
             });
+        // The combo has no visible label of its own, so its accessible name is set here:
+        // without a name a screen reader sees a nameless box, and the test harness refuses it.
+        choice.response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Agent");
+            info.current_text_value = Some(chosen.clone());
+            info
+        });
         if named != chosen {
             // Another agent is another conversation, and the one chosen is opened at once.
             state.agent.switch_agent(&named);
@@ -1569,7 +1576,11 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                                 super::markdown::answer(
                                                     ui,
                                                     &mut state.commonmark,
-                                                    egui::Id::new(("agent-answer", index, place)),
+                                                    egui::Id::unique((
+                                                        "agent-answer",
+                                                        index,
+                                                        place,
+                                                    )),
                                                     words,
                                                 );
                                             });
@@ -1998,7 +2009,10 @@ fn save_form(ui: &mut Ui, state: &mut AppState) {
                     ));
                     ui.horizontal(|ui| {
                         ui.label("Name");
-                        ui.text_edit_singleline(&mut form.flow.filename);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.flow.filename)
+                                .hint_text("File name"),
+                        );
                     });
                     match form.flow.state() {
                         SaveFlowState::Failed(error) => {
@@ -2180,7 +2194,7 @@ fn input(ui: &mut Ui, state: &mut AppState) {
     // it unreachable exactly when it was worth the most.
     let held = busy;
     // A name of its own, so the keyboard can be asked back for it after a send.
-    let id = egui::Id::new("agent-message");
+    let id = egui::Id::unique("agent-message");
     let has_keyboard = ui.memory(|memory| memory.has_focus(id));
 
     // What is typed so far, if it is a command being typed: a slash, then the name, and
@@ -2321,7 +2335,7 @@ fn input(ui: &mut Ui, state: &mut AppState) {
     let rows = matches.len().min(ROWS_SHOWN);
     let height = rows as f32 * ROW + 8.0;
     let mut completed = None;
-    egui::Area::new(egui::Id::new("agent-commands"))
+    egui::Area::new(egui::Id::unique("agent-commands"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(egui::pos2(response.rect.left(), response.rect.top() - 4.0))

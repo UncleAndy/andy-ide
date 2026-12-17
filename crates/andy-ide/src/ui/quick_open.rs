@@ -75,7 +75,7 @@ impl QuickOpen {
         let enter = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter));
         let escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape));
 
-        egui::Modal::new(egui::Id::new("andy-ide-quick-open")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("andy-ide-quick-open")).show(ctx, |ui| {
             ui.set_width(520.0);
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.query)

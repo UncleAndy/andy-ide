@@ -28,7 +28,7 @@ const DIFF_LEAST: f32 = 200.0;
 /// The identity of the line between the list and the diff: a drag needs one, and a check needs a way
 /// to find it.
 pub(crate) fn split_id() -> egui::Id {
-    egui::Id::new("git_diff_split")
+    egui::Id::unique("git_diff_split")
 }
 
 pub fn panel(ui: &mut Ui, state: &mut AppState) {

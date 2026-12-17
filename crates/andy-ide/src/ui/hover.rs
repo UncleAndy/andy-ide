@@ -380,7 +380,7 @@ impl Hover {
                 .max(viewport.top() + margin),
         );
 
-        let drawn = egui::Area::new(Id::new("hover_hint"))
+        let drawn = egui::Area::new(Id::unique("hover_hint"))
             .order(Order::Tooltip)
             .fixed_pos(anchor)
             .interactable(true)

@@ -496,7 +496,7 @@ fn the_board_of_tabs_stands_one_point_inside_the_band_of_menus() {
     let board = gui
         .harness
         .ctx
-        .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("dock_start")))
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("dock_start")))
         .expect("the board of tabs was not laid out");
 
     assert!(
@@ -596,7 +596,10 @@ fn the_window_has_a_menu_a_project_tree_and_a_status_bar() {
 
     // The menu bar: the order a desktop's editor has.
     for menu in ["File", "Edit", "View", "Go", "Terminal", "Panels", "Help"] {
-        assert!(gui.harness.query_by_label(menu).is_some(), "no {menu} menu");
+        assert!(
+            gui.harness.query_all_by_label(menu).next().is_some(),
+            "no {menu} menu"
+        );
     }
 
     // The project tree, read as labels.
@@ -2096,7 +2099,7 @@ mod jumps {
     fn caret_on_screen(gui: &Gui) -> (egui::Pos2, egui::Rect) {
         gui.harness
             .ctx
-            .data(|data| data.get_temp(egui::Id::new("andy-ide-caret-on-screen")))
+            .data(|data| data.get_temp(egui::Id::unique("andy-ide-caret-on-screen")))
             .expect("the editor did not publish where it drew the caret")
     }
 
@@ -2299,7 +2302,7 @@ mod blink {
     fn caret_lit(gui: &Gui) -> bool {
         gui.harness
             .ctx
-            .data(|data| data.get_temp::<bool>(egui::Id::new("andy-ide-caret-lit")))
+            .data(|data| data.get_temp::<bool>(egui::Id::unique("andy-ide-caret-lit")))
             .expect("the editor did not publish whether the caret was lit")
     }
 
@@ -2368,7 +2371,7 @@ mod blink {
         // The view still has to say where the caret is: the scroll follow reads
         // that, and a jump needs the position even while the caret is dark.
         let published = gui.harness.ctx.data(|data| {
-            data.get_temp::<(egui::Pos2, egui::Rect)>(egui::Id::new("andy-ide-caret-on-screen"))
+            data.get_temp::<(egui::Pos2, egui::Rect)>(egui::Id::unique("andy-ide-caret-on-screen"))
         });
         assert!(
             published.is_some(),
@@ -3417,6 +3420,7 @@ mod the_hint {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, -200.0),
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
             modifiers: egui::Modifiers::NONE,
         });
         gui.harness.step();
@@ -3815,6 +3819,7 @@ mod the_terminal_stops_and_scrolls {
             unit,
             delta: egui::vec2(0.0, delta),
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
             modifiers: egui::Modifiers::NONE,
         };
         gui.harness.event(wheel(egui::MouseWheelUnit::Line, 1.0));
@@ -3880,6 +3885,7 @@ mod the_terminal_stops_and_scrolls {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, 40.0),
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
             modifiers: egui::Modifiers::NONE,
         });
         gui.settle();
@@ -4408,7 +4414,7 @@ mod opening_a_panel {
                 None => tab.title().to_owned(),
             };
             assert!(
-                gui.harness.query_by_label(&label).is_some(),
+                gui.harness.query_all_by_label(&label).next().is_some(),
                 "the Panels menu has no line for {}",
                 tab.title()
             );
@@ -4423,7 +4429,7 @@ mod opening_a_panel {
         gui.settle();
         for gone in ["Agent\tAlt+0", "Terminal\tAlt+F12"] {
             assert!(
-                gui.harness.query_by_label(gone).is_none(),
+                gui.harness.query_all_by_label(gone).next().is_none(),
                 "{} is still a line of the View menu",
                 gone
             );
@@ -5477,7 +5483,7 @@ mod the_panels {
     /// before it.
     fn put_away_with_the_cross(gui: &mut Gui, tab: Tab) {
         gui.settle();
-        let id = egui::Id::new("egui_dock::DockArea");
+        let id = egui::Id::unique("egui_dock::DockArea");
         let mut found = None;
         for (surface_index, surface) in gui.app().dock.iter_surfaces_indexed() {
             for ((node_index, tab_index), there) in surface.iter_all_tabs() {
@@ -7428,7 +7434,9 @@ mod the_settings {
         gui.settle();
         assert!(gui.app().dock.find_tab(&Tab::Problems).is_some());
 
-        gui.harness.get_by_label("Problems").click();
+        gui.harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Problems")
+            .click();
         gui.settle();
         assert!(
             gui.app().dock.find_tab(&Tab::Problems).is_none(),
@@ -8652,7 +8660,7 @@ mod the_agent_panel {
             println!("the stand-in agent is not built: the check was skipped");
             return;
         };
-        let message = egui::Id::new("agent-message");
+        let message = egui::Id::unique("agent-message");
 
         // The panel in front, so its `Start` can be pressed: the field is disabled while no agent
         // runs, and a disabled field cannot hold the keys.
@@ -10133,6 +10141,7 @@ mod the_agent_panel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, -60.0),
                 phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
                 modifiers: egui::Modifiers::default(),
             });
             gui.harness.step();
@@ -10765,7 +10774,7 @@ mod the_agent_panel {
         // send and now.
         assert_eq!(
             gui.harness.ctx.memory(|memory| memory.focused()),
-            Some(egui::Id::new("agent-message")),
+            Some(egui::Id::unique("agent-message")),
             "the field does not hold the keyboard after sending"
         );
     }
@@ -13427,9 +13436,7 @@ mod the_agent_panel {
             let character = one.chars().next().expect("one character");
             let fonts = gui.harness.ctx.fonts_mut(|fonts| {
                 fonts
-                    .fonts
-                    .font(&family)
-                    .characters()
+                    .characters(&family)
                     .get(&character)
                     .cloned()
                     .unwrap_or_default()
@@ -13444,9 +13451,7 @@ mod the_agent_panel {
         // backward step of some other one.
         let brain = gui.harness.ctx.fonts_mut(|fonts| {
             fonts
-                .fonts
-                .font(&family)
-                .characters()
+                .characters(&family)
                 .get(&BRAIN)
                 .cloned()
                 .unwrap_or_default()

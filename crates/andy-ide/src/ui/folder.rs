@@ -89,7 +89,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     }
     let mut asked: Option<PathBuf> = None;
     let mut close = false;
-    egui::Modal::new(egui::Id::new("andy-ide-folder")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("andy-ide-folder")).show(ctx, |ui| {
         ui.set_width(520.0);
         ui.heading("Open a project");
         ui.add_space(4.0);

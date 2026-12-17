@@ -34,7 +34,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         NamingKind::Folder => ("New folder", "Create", "the name of the folder"),
         NamingKind::Rename => ("Rename", "Rename", "the new name"),
     };
-    Modal::new(Id::new("andy-ide-naming")).show(ctx, |ui| {
+    Modal::new(Id::unique("andy-ide-naming")).show(ctx, |ui| {
         ui.set_min_width(420.0);
         ui.heading(title);
         ui.label(naming.at.display().to_string());

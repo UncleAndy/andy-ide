@@ -72,7 +72,7 @@ pub fn visuals(theme: Theme) -> egui::Visuals {
             visuals.panel_fill = DARK_PANEL;
             visuals.faint_bg_color = DARK_FAINT;
             visuals.extreme_bg_color = DARK_PAPER;
-            visuals.code_bg_color = DARK_FAINT;
+            visuals.code.bg_color = DARK_FAINT;
             visuals.hyperlink_color = DARK_LINK;
             visuals.window_stroke.color = DARK_LINE;
             visuals.override_text_color = Some(DARK_TEXT);
@@ -94,7 +94,7 @@ pub fn visuals(theme: Theme) -> egui::Visuals {
             visuals.panel_fill = PANEL;
             visuals.faint_bg_color = FAINT;
             visuals.extreme_bg_color = PAPER;
-            visuals.code_bg_color = FAINT;
+            visuals.code.bg_color = FAINT;
             visuals.hyperlink_color = LINK;
             visuals.window_stroke.color = LINE;
             // A separator, a frame, the outline of a widget: one line, not a hairline of white.
@@ -208,6 +208,12 @@ pub fn dock_style(style: &egui::Style, theme: Theme) -> egui_dock::Style {
 /// code a click is measured on. Changing them is a stage of its own, with those places re-measured,
 /// not a line in a theme.
 pub fn metrics(style: &mut egui::Style) {
+    // egui 0.38 raised the gaps between rows (3 -> 4) and the least height of an interactive
+    // widget (18 -> 20). The window was laid out on the desktop's smaller numbers, and the
+    // larger ones push every panel a little taller: three rows of a table or a transcript grow
+    // by a line while their room does not, and a table or hint that fitted stops fitting.
+    style.spacing.item_spacing = egui::vec2(8.0, 3.0);
+    style.spacing.interact_size = egui::vec2(40.0, 18.0);
     style.spacing.button_padding = egui::vec2(8.0, 3.0);
     style.spacing.menu_margin = egui::Margin::same(4);
     style.spacing.indent = 16.0;
