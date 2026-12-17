@@ -4,6 +4,47 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] — 2026-12-18
+
+A feature release: a new shadcn-egui interface with named colour palettes, an application title bar
+with its own window controls and edge resizing, and clearer agent account figures. The window now
+runs on egui/eframe 0.38.1.
+
+### Interface
+
+- The chrome, menu and status bands, dock tabs, dialogs, settings and main action buttons use
+  `shadcn-egui` 0.10.1 (`mira` style), with a blue-grey dark palette from the agent-panel concept
+  and a matching light theme. Existing fonts, desktop density and the custom editor, terminal,
+  Markdown and dock renderers remain.
+- Named colour palettes: `Agent`, `Neutral`, `Zinc`, `Stone`, `Blue`, `Green`, `Rose`, `Violet`.
+  Pick one in Settings → View → Palette or set `palette = "Blue"` in `config.toml`; `Agent` is
+  the default and is not written to the file.
+- Compact shadcn buttons in the agent panel, settings, Git, search, tree and dialogs. The prompts,
+  folder picker and rename dialog use the shadcn dialog, and the status bar is a neutral band.
+
+### Window
+
+- Outside macOS the window has no desktop title bar: the menu row drags the window, double-clicks
+  maximize or restore, and carries compact minimize, maximize/restore and close buttons. macOS
+  uses a full-size content view with hidden title and title bar, keeping the system traffic lights.
+- The undecorated window has resize handles on all four edges and corners with matching cursors;
+  they are disabled when maximized or full screen. Edge detection reads raw press events so a late
+  release after a Wayland compositor resize does not latch the edge, and tooltips or popups do not
+  block it.
+
+### Agent
+
+- Provider account limits are normalized into one figure with top-up credits in brackets beside
+  them when both are reported. The account figure comes before context usage in the status row, so
+  narrow windows keep the account allowance visible.
+
+### Dependencies and tests
+
+- egui/eframe 0.36.2 → 0.38.1, `egui_dock` 0.23.0 with the vendor patch, `egui_commonmark` 0.27.0
+  and `egui_kittest` 0.38.1. `shadcn-egui` 0.10.1 is pinned; no Node.js/pnpm build step is added.
+- New GUI checks cover the title row buttons, edge and corner resizing, the lost-release latch and
+  the dialog/button layouts.
+
 ## [0.4.1] — 2026-12-16
 
 A patch release: the agent conversation now shows a local timestamp on every row and keeps those
