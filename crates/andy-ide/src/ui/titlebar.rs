@@ -89,8 +89,8 @@ pub fn captions(ui: &mut Ui) {
 ///
 /// `with_decorations(false)` takes away the desktop's own resize border as well as its title bar,
 /// so the window keeps its size only if those strips are put back over the client area. They sit
-/// on the foreground layer, outside the panels, and are switched off while the window is
-/// maximized or full screen, where there is no edge to drag.
+/// on the top layer, outside the panels, and are switched off while the window is maximized
+/// or full screen, where there is no edge to drag.
 pub fn resize_handles(ctx: &Context) {
     if cfg!(target_os = "macos") {
         return;
@@ -105,29 +105,33 @@ pub fn resize_handles(ctx: &Context) {
     if maximized || fullscreen {
         return;
     }
-    let handles = resize_rects(screen);
-    if handles.is_empty() {
-        return;
+    for handle in resize_rects(screen) {
+        // One small area per edge or corner, on the top layer: the window's edge belongs to the
+        // window even when a tooltip, a menu or a dialog stands near it. The area's own drag
+        // response is the handle, so the whole screen is never covered by an invisible widget.
+        let response = egui::Area::new(Id::unique(("andy-ide-window-resize", handle.label)))
+            .order(Order::Debug)
+            .fixed_pos(handle.rect.min)
+            .default_size(handle.rect.size())
+            .movable(false)
+            .interactable(true)
+            .fade_in(false)
+            .sense(Sense::drag())
+            .show(ctx, |ui| {
+                ui.set_min_size(handle.rect.size());
+                ui.set_max_size(handle.rect.size());
+            })
+            .response;
+        response.widget_info(|| WidgetInfo::labeled(Role::Pane, true, handle.label));
+        let response = response.on_hover_cursor(handle.cursor);
+        // Start on the press event itself, not on egui's drag state: after an interactive
+        // compositor resize a backend may not deliver the matching release, and a latch in egui
+        // would then swallow every later attempt at the same edge.
+        let pressed = ctx.input(|input| input.pointer.button_pressed(PointerButton::Primary));
+        if response.hovered() && pressed {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(handle.direction));
+        }
     }
-    egui::Area::new(Id::unique("andy-ide-window-resize"))
-        .order(Order::Foreground)
-        .fixed_pos(Pos2::ZERO)
-        .movable(false)
-        .constrain(false)
-        .show(ctx, |ui| {
-            for handle in handles {
-                let response = ui.interact(
-                    handle.rect,
-                    Id::unique(("andy-ide-window-resize", handle.label)),
-                    Sense::drag(),
-                );
-                response.widget_info(|| WidgetInfo::labeled(Role::Pane, true, handle.label));
-                let response = response.on_hover_cursor(handle.cursor);
-                if response.drag_started_by(PointerButton::Primary) {
-                    ctx.send_viewport_cmd(ViewportCommand::BeginResize(handle.direction));
-                }
-            }
-        });
 }
 
 #[derive(Clone, Copy)]

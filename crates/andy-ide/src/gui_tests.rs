@@ -15220,6 +15220,14 @@ mod the_window_title_row {
                     .any(|command| matches!(command, egui::ViewportCommand::BeginResize(got) if *got == direction)),
                 "{label} did not ask for {direction:?}: {asked:?}"
             );
+            gui.harness.step();
+            let repeated = commands(&gui.harness);
+            assert!(
+                !repeated
+                    .iter()
+                    .any(|command| matches!(command, egui::ViewportCommand::BeginResize(_))),
+                "{label} asked for a resize again while the button was still held: {repeated:?}"
+            );
             gui.harness.event(egui::Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
