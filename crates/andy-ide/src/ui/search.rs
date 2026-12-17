@@ -5,6 +5,7 @@
 //! focus takes the Enter and the Escape for itself, and this bar means them for itself.
 
 use egui::{Key, Modifiers, Ui};
+use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 
 use crate::state::AppState;
 use crate::ui::search::Focus::{Find, Replace};
@@ -132,20 +133,40 @@ pub fn bar(ui: &mut Ui, state: &mut AppState) {
             recount_now = true;
         }
         if ui
-            .button("<")
+            .add(
+                Button::new("<")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Xs),
+            )
             .on_hover_text("previous  (Shift+Enter)")
             .clicked()
         {
             step_to = Some(false);
         }
-        if ui.button(">").on_hover_text("next  (Enter)").clicked() {
+        if ui
+            .add(
+                Button::new(">")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Xs),
+            )
+            .on_hover_text("next  (Enter)")
+            .clicked()
+        {
             step_to = Some(true);
         }
         ui.toggle_value(&mut state.search.needle.case_sensitive, "Aa")
             .on_hover_text("match case");
         ui.toggle_value(&mut state.search.needle.whole_word, "ab|")
             .on_hover_text("whole words only");
-        if ui.button("×").on_hover_text("close  (Escape)").clicked() {
+        if ui
+            .add(
+                Button::new("×")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Xs),
+            )
+            .on_hover_text("close  (Escape)")
+            .clicked()
+        {
             close_now = true;
         }
         if state.search.replace {
@@ -160,10 +181,24 @@ pub fn bar(ui: &mut Ui, state: &mut AppState) {
                 field.request_focus();
                 state.search.focus = false;
             }
-            if ui.button("Replace").clicked() {
+            if ui
+                .add(
+                    Button::new("Replace")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs),
+                )
+                .clicked()
+            {
                 replace_now = true;
             }
-            if ui.button("Replace all").clicked() {
+            if ui
+                .add(
+                    Button::new("Replace all")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs),
+                )
+                .clicked()
+            {
                 all_now = true;
             }
         }

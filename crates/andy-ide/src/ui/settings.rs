@@ -10,6 +10,7 @@
 //! face of both.
 
 use egui::{Id, Key, Modal, Modifiers};
+use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 
 use crate::state::{AppState, DEFAULT_FONT_SIZE};
 use crate::ui::Tab;
@@ -193,7 +194,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, dock: &mut egui_dock::Doc
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Close").clicked() {
+                if ui
+                    .add(
+                        Button::new("Close")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Xs),
+                    )
+                    .clicked()
+                {
                     close = true;
                 }
             });
@@ -458,7 +466,14 @@ fn lower_the_server(
     match setting {
         None => {
             ui.horizontal(|ui| {
-                if ui.button("Run something else").clicked() {
+                if ui
+                    .add(
+                        Button::new("Run something else")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Xs),
+                    )
+                    .clicked()
+                {
                     state.config.servers.push(ide_core::ServerSetting {
                         name: server.name.to_owned(),
                         command: server.command.to_owned(),
@@ -591,7 +606,14 @@ fn agent_section(ui: &mut egui::Ui, state: &mut AppState) {
                             .changed();
                     });
                 }
-                if ui.button("Forget this agent").clicked() {
+                if ui
+                    .add(
+                        Button::new("Forget this agent")
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Xs),
+                    )
+                    .clicked()
+                {
                     drop = Some(spec.name.clone());
                 }
             });
@@ -600,7 +622,14 @@ fn agent_section(ui: &mut egui::Ui, state: &mut AppState) {
         registry.agents.retain(|spec| spec.name != name);
         changed = true;
     }
-    if ui.button("Another agent").clicked() {
+    if ui
+        .add(
+            Button::new("Another agent")
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Xs),
+        )
+        .clicked()
+    {
         registry.agents.push(ide_agents::AgentSpec {
             name: format!("agent-{}", registry.agents.len() + 1),
             command: String::new(),

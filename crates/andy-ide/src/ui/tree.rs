@@ -3,6 +3,7 @@
 //! Directories are listed only when they are expanded, so opening a large
 //! project does not walk it up front.
 
+use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 use std::path::{Path, PathBuf};
 
 use egui::{CollapsingHeader, Ui};
@@ -45,13 +46,18 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
         .extend(asked.into_iter().map(Action::OpenFile));
 }
 
+fn menu_button(ui: &mut Ui, text: &str, variant: ButtonVariant) -> bool {
+    ui.add(Button::new(text).variant(variant).size(ButtonSize::Xs))
+        .clicked()
+}
+
 /// The two things that can be made in a folder.
 fn new_things(ui: &mut Ui, state: &mut AppState, at: &Path) {
-    if ui.button("New file\u{2026}").clicked() {
+    if menu_button(ui, "New file\u{2026}", ButtonVariant::Ghost) {
         state.ask_for_name(NamingKind::File, at.to_path_buf());
         ui.close();
     }
-    if ui.button("New folder\u{2026}").clicked() {
+    if menu_button(ui, "New folder\u{2026}", ButtonVariant::Ghost) {
         state.ask_for_name(NamingKind::Folder, at.to_path_buf());
         ui.close();
     }
@@ -66,12 +72,12 @@ fn row_menu(ui: &mut Ui, state: &mut AppState, rel: &Path, dir: bool) {
     };
     new_things(ui, state, &here);
     ui.separator();
-    if ui.button("Rename\u{2026}").clicked() {
+    if menu_button(ui, "Rename\u{2026}", ButtonVariant::Ghost) {
         state.ask_for_name(NamingKind::Rename, rel.to_path_buf());
         ui.close();
     }
     // Deleting asks first, and the question says what goes: a folder goes with everything in it.
-    if ui.button("Delete\u{2026}").clicked() {
+    if menu_button(ui, "Delete\u{2026}", ButtonVariant::Destructive) {
         state.prompt = Some(Prompt::DeletePath {
             path: rel.to_path_buf(),
             dir,

@@ -8,6 +8,15 @@
 use std::path::PathBuf;
 
 use egui::{Id, Key, Modal, Modifiers};
+use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
+
+fn rename_button(ui: &mut egui::Ui, text: &str, variant: ButtonVariant, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        Button::new(text).variant(variant).size(ButtonSize::Xs),
+    )
+    .clicked()
+}
 
 /// One use of the symbol, as a byte range of the file and the line it sits on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,10 +144,10 @@ impl Rename {
                         }
                     });
                 ui.horizontal(|ui| {
-                    if ui.button("Rename").clicked() {
+                    if rename_button(ui, "Rename", ButtonVariant::Default, true) {
                         reply = Reply::Apply;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if rename_button(ui, "Cancel", ButtonVariant::Ghost, true) {
                         reply = Reply::Cancel;
                     }
                 });
@@ -151,10 +160,10 @@ impl Rename {
                 }
                 ui.horizontal(|ui| {
                     let ready = !self.name.trim().is_empty();
-                    if ui.add_enabled(ready, egui::Button::new("Rename")).clicked() {
+                    if rename_button(ui, "Rename", ButtonVariant::Default, ready) {
                         reply = Reply::Submit;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if rename_button(ui, "Cancel", ButtonVariant::Ghost, true) {
                         reply = Reply::Cancel;
                     }
                 });

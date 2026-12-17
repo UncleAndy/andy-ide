@@ -6,6 +6,7 @@
 
 use egui::{Color32, RichText, Ui};
 use ide_git::{Area, Branch, Change, Kind};
+use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 
 use crate::state::{Action, AppState};
 
@@ -117,7 +118,11 @@ fn changes(ui: &mut Ui, state: &mut AppState) {
         // become one, and the alternative is telling the user to go and type it.
         if state.git.repo.is_none()
             && ui
-                .button("Initialise a repository")
+                .add(
+                    Button::new("Initialise a repository")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs),
+                )
                 .on_hover_text("git init -b main, in the project root")
                 .clicked()
         {
@@ -129,21 +134,35 @@ fn changes(ui: &mut Ui, state: &mut AppState) {
     if !state.git.changes.is_empty() {
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(state.git.selected.is_some(), egui::Button::new("Stage"))
+                .add_enabled(
+                    state.git.selected.is_some(),
+                    Button::new("Stage")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs),
+                )
                 .on_hover_text("Put the selected file into the index")
                 .clicked()
             {
                 asked = Some(Asked::StageSelected);
             }
             if ui
-                .add_enabled(state.git.selected.is_some(), egui::Button::new("Unstage"))
+                .add_enabled(
+                    state.git.selected.is_some(),
+                    Button::new("Unstage")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs),
+                )
                 .on_hover_text("Take the selected file out of the index")
                 .clicked()
             {
                 asked = Some(Asked::UnstageSelected);
             }
             if ui
-                .button("Stage all")
+                .add(
+                    Button::new("Stage all")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Xs),
+                )
                 .on_hover_text("Put every change into the index")
                 .clicked()
             {
@@ -169,7 +188,9 @@ fn changes(ui: &mut Ui, state: &mut AppState) {
         if ui
             .add_enabled(
                 !state.git.message.trim().is_empty(),
-                egui::Button::new("Commit"),
+                Button::new("Commit")
+                    .variant(ButtonVariant::Default)
+                    .size(ButtonSize::Xs),
             )
             .clicked()
             || typed_enter
@@ -410,7 +431,14 @@ fn branch_menu(ui: &mut Ui, state: &mut AppState, asked: &mut Option<Asked>) {
             } else {
                 branch.name.clone()
             };
-            if ui.button(label).clicked() {
+            if ui
+                .add(
+                    Button::new(label)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Xs),
+                )
+                .clicked()
+            {
                 chosen = Some(branch.name.clone());
                 ui.close();
             }
@@ -424,7 +452,14 @@ fn branch_menu(ui: &mut Ui, state: &mut AppState, asked: &mut Option<Asked>) {
                     .hint_text("new branch")
                     .desired_width(110.0),
             );
-            if ui.button("New branch").clicked() {
+            if ui
+                .add(
+                    Button::new("New branch")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs),
+                )
+                .clicked()
+            {
                 create = true;
                 ui.close();
             }
@@ -452,19 +487,34 @@ fn branch_menu(ui: &mut Ui, state: &mut AppState, asked: &mut Option<Asked>) {
 fn remote_buttons(ui: &mut Ui, state: &mut AppState) {
     let busy = state.git.network_busy;
     if ui
-        .add_enabled(busy.is_none(), egui::Button::new("Push"))
+        .add_enabled(
+            busy.is_none(),
+            Button::new("Push")
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Xs),
+        )
         .clicked()
     {
         state.git.push();
     }
     if ui
-        .add_enabled(busy.is_none(), egui::Button::new("Pull"))
+        .add_enabled(
+            busy.is_none(),
+            Button::new("Pull")
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Xs),
+        )
         .clicked()
     {
         state.git.pull();
     }
     if ui
-        .add_enabled(busy.is_none(), egui::Button::new("Fetch"))
+        .add_enabled(
+            busy.is_none(),
+            Button::new("Fetch")
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Xs),
+        )
         .clicked()
     {
         state.git.fetch();

@@ -7,6 +7,12 @@
 //! answer testable without a mouse.
 
 use crate::state::{Action, AppState, Prompt, display_name};
+use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
+
+fn prompt_button(ui: &mut egui::Ui, text: &str, variant: ButtonVariant) -> bool {
+    ui.add(Button::new(text).variant(variant).size(ButtonSize::Xs))
+        .clicked()
+}
 
 /// Draws the pending question, if there is one.
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
@@ -25,10 +31,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                 ));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Reload from disk").clicked() {
+                    if prompt_button(ui, "Reload from disk", ButtonVariant::Default) {
                         answer = Some(Action::ReloadExternal(path.clone()));
                     }
-                    if ui.button("Keep my version").clicked() {
+                    if prompt_button(ui, "Keep my version", ButtonVariant::Outline) {
                         answer = Some(Action::KeepMine(path.clone()));
                     }
                 });
@@ -44,13 +50,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                 ui.label(format!("{name} has edits that are not saved."));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Save and close").clicked() {
+                    if prompt_button(ui, "Save and close", ButtonVariant::Default) {
                         answer = Some(Action::SaveAndCloseTab(*index));
                     }
-                    if ui.button("Close without saving").clicked() {
+                    if prompt_button(ui, "Close without saving", ButtonVariant::Destructive) {
                         answer = Some(Action::ForceCloseTab(*index));
                     }
-                    if ui.button("Cancel").clicked() {
+                    if prompt_button(ui, "Cancel", ButtonVariant::Ghost) {
                         answer = Some(Action::CancelPrompt);
                     }
                 });
@@ -67,10 +73,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                 ui.label("The directory and everything in it are left as they are.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Forget it").clicked() {
+                    if prompt_button(ui, "Forget it", ButtonVariant::Destructive) {
                         answer = Some(Action::ForgetProject(path.clone()));
                     }
-                    if ui.button("Cancel").clicked() {
+                    if prompt_button(ui, "Cancel", ButtonVariant::Ghost) {
                         answer = Some(Action::CancelPrompt);
                     }
                 });
@@ -90,10 +96,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                 ui.label("There is no undo in this window; the file system has no bin here.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Delete").clicked() {
+                    if prompt_button(ui, "Delete", ButtonVariant::Destructive) {
                         answer = Some(Action::DeletePath(path.clone()));
                     }
-                    if ui.button("Cancel").clicked() {
+                    if prompt_button(ui, "Cancel", ButtonVariant::Ghost) {
                         answer = Some(Action::CancelPrompt);
                     }
                 });
@@ -108,16 +114,16 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                 ui.label(format!("{unsaved} files have edits that are not saved."));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Save all and quit").clicked() {
+                    if prompt_button(ui, "Save all and quit", ButtonVariant::Default) {
                         // Saving alone would leave the window open: the close was
                         // already cancelled by the question.
                         state.pending.push(Action::SaveAll);
                         answer = Some(Action::Quit);
                     }
-                    if ui.button("Quit without saving").clicked() {
+                    if prompt_button(ui, "Quit without saving", ButtonVariant::Destructive) {
                         answer = Some(Action::Quit);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if prompt_button(ui, "Cancel", ButtonVariant::Ghost) {
                         answer = Some(Action::CancelPrompt);
                     }
                 });

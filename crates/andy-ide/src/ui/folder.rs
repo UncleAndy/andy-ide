@@ -9,6 +9,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::state::{AppState, display_name};
+use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
+
+fn folder_button(ui: &mut egui::Ui, text: &str, variant: ButtonVariant) -> bool {
+    ui.add(Button::new(text).variant(variant).size(ButtonSize::Xs))
+        .clicked()
+}
 
 /// What the dialog shows: the directory in front, and the directories inside it.
 #[derive(Debug, Default)]
@@ -113,7 +119,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                     .current
                     .as_ref()
                     .is_some_and(|path| path.parent().is_some())
-                    && ui.button("..").clicked()
+                    && folder_button(ui, "..", ButtonVariant::Ghost)
                 {
                     up = true;
                 }
@@ -121,7 +127,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                     // A single click walks into a directory: a folder has nothing to say for
                     // itself, and asking for a second click would ask for nothing.
                     if ui
-                        .button(format!("{}/", display_name(entry)))
+                        .add(
+                            Button::new(format!("{}/", display_name(entry)))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Xs),
+                        )
                         .on_hover_text(entry.display().to_string())
                         .clicked()
                     {
@@ -140,10 +150,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            if ui.button("Open this folder").clicked() {
+            if folder_button(ui, "Open this folder", ButtonVariant::Default) {
                 asked = state.folder.current.clone();
             }
-            if ui.button("Cancel").clicked() {
+            if folder_button(ui, "Cancel", ButtonVariant::Ghost) {
                 close = true;
             }
         });
