@@ -15,38 +15,36 @@ use shadcn_egui::{
 };
 
 /// The window behind the panels.
-const WINDOW: Color32 = Color32::from_rgb(0xE3, 0xE6, 0xEB);
+const WINDOW: Color32 = Color32::from_rgb(0xE2, 0xE8, 0xF1);
 /// The panels themselves: the menu bar, the status bar, the tools.
-const PANEL: Color32 = Color32::from_rgb(0xEF, 0xF1, 0xF4);
+const PANEL: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xF9);
 /// Rows that alternate, a code span, the stripe behind a list.
-const FAINT: Color32 = Color32::from_rgb(0xE0, 0xE4, 0xEA);
+const FAINT: Color32 = Color32::from_rgb(0xE4, 0xEA, 0xF4);
 /// Text fields, the editor, the terminal: the paper a person writes on.
 const PAPER: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 /// The lines between things.
-const LINE: Color32 = Color32::from_rgb(0xC3, 0xC9, 0xD2);
+const LINE: Color32 = Color32::from_rgb(0xC9, 0xD4, 0xE4);
 /// The menu bar across the top: the band a person reaches for first, a step darker than a panel,
 /// the way a window's own menu strip is.
-const MENU: Color32 = Color32::from_rgb(0xE1, 0xE5, 0xEA);
+const MENU: Color32 = Color32::from_rgb(0xE3, 0xEA, 0xF5);
 /// A tab that is not in front — a shade below the strip, so it is still seen as a tab — and the same
 /// tab under the pointer, and the tab in front, which stands a shade above the strip.
-const TAB: Color32 = Color32::from_rgb(0xE7, 0xEB, 0xF0);
-const TAB_HOVER: Color32 = Color32::from_rgb(0xF4, 0xF6, 0xF9);
-const LINK: Color32 = Color32::from_rgb(0x1B, 0x5E, 0xA8);
+const TAB: Color32 = Color32::from_rgb(0xE4, 0xEA, 0xF5);
+const TAB_HOVER: Color32 = Color32::from_rgb(0xF7, 0xF9, 0xFD);
+const LINK: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
 
-/// VS Code's own dark theme, which this window follows: the editor's paper, the panels beside it,
-/// the band the menus stand on and the strip the tabs share with the panels. The numbers are
-/// `editor.background`, `sideBar.background`, `menu.background` and `editorGroupHeader.tabsBackground`
-/// of `Dark+`, not an approximation of them: a window that follows a standard should follow the
-/// numbers, or it follows somebody's memory of them.
-const DARK_PAPER: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x1E);
-const DARK_PANEL: Color32 = Color32::from_rgb(0x25, 0x25, 0x26);
-const DARK_FAINT: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x2E);
-const DARK_LINE: Color32 = Color32::from_rgb(0x3C, 0x3C, 0x3C);
-const DARK_MENU: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
-const DARK_TAB: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2D);
-const DARK_HOVER: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x2E);
-const DARK_TEXT: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
-const DARK_LINK: Color32 = Color32::from_rgb(0x37, 0x94, 0xFF);
+/// The dark palette from the agent-panel concept: blue-grey surfaces and a blue accent.
+/// The names are the surfaces the window has always used, so the token bridge can map
+/// them onto shadcn's palette without renaming its callers.
+const DARK_PAPER: Color32 = Color32::from_rgb(0x15, 0x1D, 0x2B);
+const DARK_PANEL: Color32 = Color32::from_rgb(0x13, 0x19, 0x23);
+const DARK_FAINT: Color32 = Color32::from_rgb(0x1A, 0x22, 0x31);
+const DARK_LINE: Color32 = Color32::from_rgb(0x24, 0x2E, 0x3E);
+const DARK_MENU: Color32 = Color32::from_rgb(0x1A, 0x22, 0x31);
+const DARK_TAB: Color32 = Color32::from_rgb(0x22, 0x2A, 0x38);
+const DARK_HOVER: Color32 = Color32::from_rgb(0x29, 0x38, 0x4F);
+const DARK_TEXT: Color32 = Color32::from_rgb(0xDC, 0xE7, 0xF8);
+const DARK_LINK: Color32 = Color32::from_rgb(0x7A, 0xA2, 0xF7);
 
 /// The status bar, in both themes: `statusBar.background` of VS Code, which is the same accent
 /// blue under the light theme as under the dark one — the one band of the window that is colour
@@ -98,15 +96,15 @@ fn dark_palette() -> ShadcnPalette {
         popover: DARK_MENU,
         popover_foreground: DARK_TEXT,
         primary: DARK_LINK,
-        primary_foreground: Color32::from_rgb(0x10, 0x14, 0x18),
+        primary_foreground: Color32::from_rgb(0x13, 0x19, 0x23),
         secondary: DARK_TAB,
         secondary_foreground: DARK_TEXT,
         muted: DARK_FAINT,
-        muted_foreground: Color32::from_rgb(0xA0, 0xA0, 0xA0),
+        muted_foreground: Color32::from_rgb(0x84, 0x92, 0xA8),
         accent: DARK_HOVER,
         accent_foreground: DARK_TEXT,
-        destructive: Color32::from_rgb(0xF1, 0x4C, 0x4C),
-        destructive_foreground: Color32::from_rgb(0x10, 0x14, 0x18),
+        destructive: Color32::from_rgb(0xFF, 0x61, 0x59),
+        destructive_foreground: Color32::from_rgb(0x13, 0x19, 0x23),
         border: DARK_LINE,
         input: DARK_PAPER,
         ring: DARK_LINK,
