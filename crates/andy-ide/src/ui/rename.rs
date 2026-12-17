@@ -122,7 +122,7 @@ impl Rename {
             return Reply::Apply;
         }
 
-        let mut reply = Reply::None;
+        let mut reply;
         let title = if self.preview {
             format!("{} → {}", self.old_name, self.name)
         } else {
