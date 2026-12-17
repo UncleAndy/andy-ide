@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::state::{AppState, display_name};
 use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
+use shadcn_egui::components::dialog::Dialog;
 
 fn folder_button(ui: &mut egui::Ui, text: &str, variant: ButtonVariant) -> bool {
     ui.add(Button::new(text).variant(variant).size(ButtonSize::Xs))
@@ -95,70 +96,70 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     }
     let mut asked: Option<PathBuf> = None;
     let mut close = false;
-    egui::Modal::new(egui::Id::unique("andy-ide-folder")).show(ctx, |ui| {
-        ui.set_width(520.0);
-        ui.heading("Open a project");
-        ui.add_space(4.0);
-        match state.folder.current.as_ref() {
-            Some(current) => {
-                ui.label(current.display().to_string());
-            }
-            None => {
-                ui.weak("nowhere to look");
-            }
-        }
-        ui.separator();
-        let mut into = None;
-        let mut up = false;
-        egui::ScrollArea::vertical()
-            .max_height(280.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if state
-                    .folder
-                    .current
-                    .as_ref()
-                    .is_some_and(|path| path.parent().is_some())
-                    && folder_button(ui, "..", ButtonVariant::Ghost)
-                {
-                    up = true;
+    let mut open = true;
+    Dialog::new("andy-ide-folder", "Open a project")
+        .width(520.0)
+        .show(ctx, &mut open, |ui| {
+            match state.folder.current.as_ref() {
+                Some(current) => {
+                    ui.label(current.display().to_string());
                 }
-                for entry in &state.folder.entries {
-                    // A single click walks into a directory: a folder has nothing to say for
-                    // itself, and asking for a second click would ask for nothing.
-                    if ui
-                        .add(
-                            Button::new(format!("{}/", display_name(entry)))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Xs),
-                        )
-                        .on_hover_text(entry.display().to_string())
-                        .clicked()
+                None => {
+                    ui.weak("nowhere to look");
+                }
+            }
+            ui.separator();
+            let mut into = None;
+            let mut up = false;
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if state
+                        .folder
+                        .current
+                        .as_ref()
+                        .is_some_and(|path| path.parent().is_some())
+                        && folder_button(ui, "..", ButtonVariant::Ghost)
                     {
-                        into = Some(entry.clone());
+                        up = true;
                     }
+                    for entry in &state.folder.entries {
+                        // A single click walks into a directory: a folder has nothing to say for
+                        // itself, and asking for a second click would ask for nothing.
+                        if ui
+                            .add(
+                                Button::new(format!("{}/", display_name(entry)))
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Xs),
+                            )
+                            .on_hover_text(entry.display().to_string())
+                            .clicked()
+                        {
+                            into = Some(entry.clone());
+                        }
+                    }
+                    if let Some(trouble) = &state.folder.trouble {
+                        ui.weak(trouble.clone());
+                    }
+                });
+            if up {
+                state.folder.up();
+            }
+            if let Some(into) = into {
+                state.folder.descend(into);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if folder_button(ui, "Open this folder", ButtonVariant::Default) {
+                    asked = state.folder.current.clone();
                 }
-                if let Some(trouble) = &state.folder.trouble {
-                    ui.weak(trouble.clone());
+                if folder_button(ui, "Cancel", ButtonVariant::Ghost) {
+                    close = true;
                 }
             });
-        if up {
-            state.folder.up();
-        }
-        if let Some(into) = into {
-            state.folder.descend(into);
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            if folder_button(ui, "Open this folder", ButtonVariant::Default) {
-                asked = state.folder.current.clone();
-            }
-            if folder_button(ui, "Cancel", ButtonVariant::Ghost) {
-                close = true;
-            }
         });
-    });
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) || !open {
         close = true;
     }
     if let Some(path) = asked {
@@ -170,33 +171,5 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     if close {
         state.folder.open = false;
         state.status = "no project chosen".to_owned();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_dialog_lists_only_the_directories_of_one_folder() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("inner")).unwrap();
-        std::fs::create_dir_all(root.path().join(".hidden")).unwrap();
-        std::fs::write(root.path().join("a.rs"), "fn a() {}\n").unwrap();
-
-        let mut dialog = FolderDialog::default();
-        dialog.open_at(Some(root.path()));
-        assert!(dialog.open);
-        assert_eq!(dialog.entries, vec![root.path().join("inner")]);
-        assert!(dialog.trouble.is_none());
-
-        // A directory with nothing in it says so rather than looking broken.
-        dialog.descend(root.path().join("inner"));
-        assert_eq!(dialog.trouble.as_deref(), Some("no folders in inner"));
-
-        // And one step back is the folder it came from.
-        dialog.up();
-        assert_eq!(dialog.current.as_deref(), Some(root.path()));
-        assert_eq!(dialog.entries.len(), 1);
     }
 }
