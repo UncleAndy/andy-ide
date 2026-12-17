@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use egui::Ui;
+use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 
 use crate::agent::{ImageRef, Line, SaveDoor, SaveForm};
 use crate::images::{
@@ -1339,8 +1340,17 @@ fn header(ui: &mut Ui, state: &mut AppState) {
         // was a button that could only begin the same broken attempt again.
         let in_hand = state.agent.in_hand();
         let label = if in_hand { "Stop" } else { "Start" };
+        let start_variant = if in_hand {
+            ButtonVariant::Outline
+        } else {
+            ButtonVariant::Default
+        };
         if ui
-            .button(label)
+            .add(
+                Button::new(label)
+                    .variant(start_variant)
+                    .size(ButtonSize::Xs),
+            )
             .on_hover_text("Start the agent, or stop it and the attempts to bring it back")
             .clicked()
         {
@@ -1353,21 +1363,35 @@ fn header(ui: &mut Ui, state: &mut AppState) {
         }
         let running = state.agent.running();
         let sessions_button = ui
-            .add_enabled(running, egui::Button::new("Sessions"))
+            .add_enabled(
+                running,
+                Button::new("Sessions")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Xs),
+            )
             .on_hover_text("Move to another conversation this project kept");
         state.agent.sessions_button = Some(sessions_button.rect);
         if sessions_button.clicked() {
             state.agent.open_sessions();
         }
         if ui
-            .button("New session")
+            .add(
+                Button::new("New session")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Xs),
+            )
             .on_hover_text("Forget the conversation this project kept and start a fresh one")
             .clicked()
         {
             state.agent.new_session();
         }
         if ui
-            .add_enabled(!running, egui::Button::new("Remember"))
+            .add_enabled(
+                !running,
+                Button::new("Remember")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Xs),
+            )
             .on_hover_text("Write this command into agents.toml")
             .clicked()
         {
@@ -1961,7 +1985,15 @@ fn draw_image_line(ui: &mut Ui, state: &mut AppState, image: &ImageRef, wrap: f3
                 .entry_of(image)
                 .and_then(|entry| entry.save_bytes())
                 .is_some();
-            if saveable && ui.button("Save image").clicked() {
+            if saveable
+                && ui
+                    .add(
+                        Button::new("Save image")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Xs),
+                    )
+                    .clicked()
+            {
                 open_save_form(state, image);
             }
             ui.add_space(2.0);
@@ -2038,15 +2070,37 @@ fn save_form(ui: &mut Ui, state: &mut AppState) {
                             form.flow.state(),
                             SaveFlowState::Editing | SaveFlowState::Failed(_)
                         );
-                        if can_save && ui.button("Save").clicked() {
+                        if can_save
+                            && ui
+                                .add(
+                                    Button::new("Save")
+                                        .variant(ButtonVariant::Default)
+                                        .size(ButtonSize::Xs),
+                                )
+                                .clicked()
+                        {
                             save = true;
                         }
                         match form.flow.state() {
-                            SaveFlowState::Editing if ui.button("Cancel").clicked() => {
+                            SaveFlowState::Editing
+                                if ui
+                                    .add(
+                                        Button::new("Cancel")
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ButtonSize::Xs),
+                                    )
+                                    .clicked() =>
+                            {
                                 cancel = true;
                             }
                             SaveFlowState::Done | SaveFlowState::Failed(_)
-                                if ui.button("Close").clicked() =>
+                                if ui
+                                    .add(
+                                        Button::new("Close")
+                                            .variant(ButtonVariant::Outline)
+                                            .size(ButtonSize::Xs),
+                                    )
+                                    .clicked() =>
                             {
                                 close = true;
                             }
