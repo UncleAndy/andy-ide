@@ -7,8 +7,9 @@
 
 use std::path::PathBuf;
 
-use egui::{Id, Key, Modal, Modifiers};
+use egui::{Key, Modifiers};
 use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
+use shadcn_egui::components::dialog::Dialog;
 
 fn rename_button(ui: &mut egui::Ui, text: &str, variant: ButtonVariant, enabled: bool) -> bool {
     ui.add_enabled(
@@ -127,48 +128,59 @@ impl Rename {
         } else {
             format!("rename {}", self.old_name)
         };
-        Modal::new(Id::unique("rename_modal")).show(ctx, |ui| {
-            ui.set_min_width(460.0);
-            ui.heading(title);
-            if self.preview {
-                let (uses, files) = self.extent();
-                ui.label(extent_label(uses, files));
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        for file in &self.changes {
-                            ui.label(egui::RichText::new(file.path.display().to_string()).strong());
-                            for span in &file.spans {
-                                ui.label(format!("    line {}", span.line + 1));
+        let mut open = true;
+        let answered =
+            Dialog::new("rename_modal", &title)
+                .width(460.0)
+                .show(ctx, &mut open, |ui| -> Reply {
+                    let mut reply = Reply::None;
+                    if self.preview {
+                        let (uses, files) = self.extent();
+                        ui.label(extent_label(uses, files));
+                        egui::ScrollArea::vertical()
+                            .max_height(320.0)
+                            .show(ui, |ui| {
+                                for file in &self.changes {
+                                    ui.label(
+                                        egui::RichText::new(file.path.display().to_string())
+                                            .strong(),
+                                    );
+                                    for span in &file.spans {
+                                        ui.label(format!("    line {}", span.line + 1));
+                                    }
+                                }
+                            });
+                        ui.horizontal(|ui| {
+                            if rename_button(ui, "Rename", ButtonVariant::Default, true) {
+                                reply = Reply::Apply;
                             }
+                            if rename_button(ui, "Cancel", ButtonVariant::Ghost, true) {
+                                reply = Reply::Cancel;
+                            }
+                        });
+                    } else {
+                        let field = ui
+                            .add(egui::TextEdit::singleline(&mut self.name).hint_text("New name"));
+                        if !self.focus {
+                            self.focus = true;
+                            field.request_focus();
                         }
-                    });
-                ui.horizontal(|ui| {
-                    if rename_button(ui, "Rename", ButtonVariant::Default, true) {
-                        reply = Reply::Apply;
+                        ui.horizontal(|ui| {
+                            let ready = !self.name.trim().is_empty();
+                            if rename_button(ui, "Rename", ButtonVariant::Default, ready) {
+                                reply = Reply::Submit;
+                            }
+                            if rename_button(ui, "Cancel", ButtonVariant::Ghost, true) {
+                                reply = Reply::Cancel;
+                            }
+                        });
                     }
-                    if rename_button(ui, "Cancel", ButtonVariant::Ghost, true) {
-                        reply = Reply::Cancel;
-                    }
+                    reply
                 });
-            } else {
-                let field =
-                    ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("New name"));
-                if !self.focus {
-                    self.focus = true;
-                    field.request_focus();
-                }
-                ui.horizontal(|ui| {
-                    let ready = !self.name.trim().is_empty();
-                    if rename_button(ui, "Rename", ButtonVariant::Default, ready) {
-                        reply = Reply::Submit;
-                    }
-                    if rename_button(ui, "Cancel", ButtonVariant::Ghost, true) {
-                        reply = Reply::Cancel;
-                    }
-                });
-            }
-        });
+        reply = answered.unwrap_or(Reply::None);
+        if !open {
+            reply = Reply::Cancel;
+        }
         if reply == Reply::Cancel {
             self.close();
         }
