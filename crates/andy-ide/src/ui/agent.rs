@@ -478,7 +478,12 @@ fn waiting_card(
                 }
                 let written = typed.trim().to_owned();
                 let pressed = ui
-                    .add_enabled(!written.is_empty(), egui::Button::new("Answer"))
+                    .add_enabled(
+                        !written.is_empty(),
+                        Button::new("Answer")
+                            .variant(ButtonVariant::Default)
+                            .size(ButtonSize::Xs),
+                    )
                     .clicked();
                 if !written.is_empty() && (pressed || answered) {
                     chosen = Some(Some(vec![written]));
@@ -538,7 +543,11 @@ fn waiting_card(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     if ui
-                        .button(egui::RichText::new(card.refusal).weak())
+                        .add(
+                            Button::new(card.refusal)
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Xs),
+                        )
                         .on_hover_text(card.refusal_hint)
                         .clicked()
                     {
@@ -554,7 +563,12 @@ fn waiting_card(
                             "pick at least one answer first".to_owned()
                         };
                         let send = ui
-                            .add_enabled(ready, egui::Button::new("Answer"))
+                            .add_enabled(
+                                ready,
+                                Button::new("Answer")
+                                    .variant(ButtonVariant::Default)
+                                    .size(ButtonSize::Xs),
+                            )
                             .on_hover_text(hint);
                         if send.clicked() {
                             chosen = Some(Some(picked.clone()));
@@ -2341,13 +2355,25 @@ fn input(ui: &mut Ui, state: &mut AppState) {
                     // end (ACP `session/cancel`) and the process stays where it is — the
                     // button is the answer's door, not the session's.
                     if ui
-                        .button("Cancel")
+                        .add(
+                            Button::new("Cancel")
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Xs),
+                        )
                         .on_hover_text("Stop this answer; the agent stays running")
                         .clicked()
                     {
                         cancels = true;
                     }
-                } else if ui.add_enabled(!held, egui::Button::new("Send")).clicked() {
+                } else if ui
+                    .add_enabled(
+                        !held,
+                        Button::new("Send")
+                            .variant(ButtonVariant::Default)
+                            .size(ButtonSize::Xs),
+                    )
+                    .clicked()
+                {
                     pressed = true;
                 }
             },
