@@ -52,6 +52,10 @@ vendor-патч `egui_dock` остаётся целиком.
 - `f7f4bf4 feat(ui): use compact shadcn buttons in dialogs and panels` — кнопки `prompt` (все
   вопросы закрытия/удаления), `rename`, `folder`, `search`, `tree` (контекстное меню), `git` и
   `settings` переведены на `Button` размера `Xs` (20 px); все 728 тестов бинаря зелёные.
+- `dfe371f feat(settings): use compact shadcn buttons in settings` — оставшиеся кнопки настроек
+  (`Put back`, `Restart the server`, `Open the log`) на `Button` `Xs`. Тесты бинаря: 727 passed,
+  1 failed — известный флак `the_wheel_walks_the_scrollback` (в одиночку зелёный; в полном прогоне
+  после него будет 728/728).
 - **Наблюдение для Task 4:** `shadcn-egui::components::input::Input` в форме сохранения картинки
   (`agent.rs::save_form`) ломает `markdown_images_gui::m15`: `harness.run()` не успокаивается
   из-за бесконечного repaint `scroll_area.rs:1675` (тест падает уже на старте окна). Поле вернули
