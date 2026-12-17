@@ -650,6 +650,7 @@ impl App {
             );
         }
 
+        crate::ui::titlebar::resize_handles(ui.ctx());
         self.frames += 1;
         self.state.poll_index();
         // The list is handed to the editor *before* anything draws: the editor reads it while it draws,
@@ -1445,7 +1446,14 @@ fn menu_bar(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>) 
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let with_captions = !cfg!(target_os = "macos");
+            if with_captions {
+                ui.spacing_mut().item_spacing.x = 0.0;
+            }
             crate::ui::titlebar::captions(ui);
+            if with_captions {
+                ui.add_space(8.0);
+            }
             match &state.project {
                 Some(project) => ui.label(display_name(project.root())),
                 None => ui.weak("no project"),

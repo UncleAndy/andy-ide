@@ -15163,4 +15163,70 @@ mod the_window_title_row {
             "dragging the empty title row did not start a window drag: {asked:?}"
         );
     }
+
+    #[test]
+    fn the_window_buttons_stand_edge_to_edge() {
+        let gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+        let minimize = gui.harness.get_by_label("Minimize window").rect();
+        let maximize = gui.harness.get_by_label("Maximize window").rect();
+        let close = gui.harness.get_by_label("Close window").rect();
+        let gap_one = maximize.left() - minimize.right();
+        let gap_two = close.left() - maximize.right();
+        assert!(
+            gap_one.abs() <= 0.51 && gap_two.abs() <= 0.51,
+            "the caption buttons have empty space between them: {gap_one:.1} and {gap_two:.1} points"
+        );
+    }
+
+    #[test]
+    fn the_window_edges_and_corners_start_a_resize() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+        let wanted = [
+            ("Resize window top edge", egui::ResizeDirection::North),
+            ("Resize window bottom edge", egui::ResizeDirection::South),
+            ("Resize window left edge", egui::ResizeDirection::West),
+            ("Resize window right edge", egui::ResizeDirection::East),
+            (
+                "Resize window top-left corner",
+                egui::ResizeDirection::NorthWest,
+            ),
+            (
+                "Resize window top-right corner",
+                egui::ResizeDirection::NorthEast,
+            ),
+            (
+                "Resize window bottom-left corner",
+                egui::ResizeDirection::SouthWest,
+            ),
+            (
+                "Resize window bottom-right corner",
+                egui::ResizeDirection::SouthEast,
+            ),
+        ];
+        for (label, direction) in wanted {
+            let at = gui.harness.get_by_label(label).rect().center();
+            gui.harness.event(egui::Event::PointerMoved(at));
+            gui.harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            gui.harness.step();
+            let asked = commands(&gui.harness);
+            assert!(
+                asked
+                    .iter()
+                    .any(|command| matches!(command, egui::ViewportCommand::BeginResize(got) if *got == direction)),
+                "{label} did not ask for {direction:?}: {asked:?}"
+            );
+            gui.harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            gui.harness.step();
+        }
+    }
 }

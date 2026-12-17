@@ -7,12 +7,17 @@
 //! stay where the system puts them.
 
 use egui::{
-    Color32, Id, PointerButton, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, ViewportCommand,
-    WidgetInfo,
+    Color32, Context, CursorIcon, Id, Order, PointerButton, Pos2, Rect, ResizeDirection, Role,
+    Sense, Stroke, Ui, Vec2, ViewportCommand, WidgetInfo, pos2,
 };
 
-/// Width of one caption button in the menu row.
-const CAPTION_WIDTH: f32 = 24.0;
+/// Width of one caption button in the menu row. The three buttons stand edge to edge; only the
+/// button before them (the project name) gets a gap.
+const CAPTION_WIDTH: f32 = 22.0;
+/// Thickness of the invisible resize border around an undecorated window.
+const RESIZE_EDGE: f32 = 4.0;
+/// Size of a resize corner, where two edges meet.
+const RESIZE_CORNER: f32 = 8.0;
 /// Space left for the traffic lights on macOS; the native lights are drawn by the system over
 /// the top-left of a full-size content view.
 const MACOS_TRAFFIC_LIGHTS: f32 = 72.0;
@@ -78,6 +83,133 @@ pub fn captions(ui: &mut Ui) {
     if caption(ui, size, "Minimize window", Caption::Minimize) {
         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
     }
+}
+
+/// The invisible resize handles of an undecorated window: four edges and four corners.
+///
+/// `with_decorations(false)` takes away the desktop's own resize border as well as its title bar,
+/// so the window keeps its size only if those strips are put back over the client area. They sit
+/// on the foreground layer, outside the panels, and are switched off while the window is
+/// maximized or full screen, where there is no edge to drag.
+pub fn resize_handles(ctx: &Context) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let screen = ctx.input(|input| input.viewport_rect());
+    let (maximized, fullscreen) = ctx.input(|input| {
+        (
+            input.viewport().maximized.unwrap_or(false),
+            input.viewport().fullscreen.unwrap_or(false),
+        )
+    });
+    if maximized || fullscreen {
+        return;
+    }
+    let handles = resize_rects(screen);
+    if handles.is_empty() {
+        return;
+    }
+    egui::Area::new(Id::unique("andy-ide-window-resize"))
+        .order(Order::Foreground)
+        .fixed_pos(Pos2::ZERO)
+        .movable(false)
+        .constrain(false)
+        .show(ctx, |ui| {
+            for handle in handles {
+                let response = ui.interact(
+                    handle.rect,
+                    Id::unique(("andy-ide-window-resize", handle.label)),
+                    Sense::drag(),
+                );
+                response.widget_info(|| WidgetInfo::labeled(Role::Pane, true, handle.label));
+                let response = response.on_hover_cursor(handle.cursor);
+                if response.drag_started_by(PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::BeginResize(handle.direction));
+                }
+            }
+        });
+}
+
+#[derive(Clone, Copy)]
+struct ResizeHandle {
+    rect: Rect,
+    direction: ResizeDirection,
+    cursor: CursorIcon,
+    label: &'static str,
+}
+
+fn resize_rects(screen: Rect) -> Vec<ResizeHandle> {
+    let (left, top, right, bottom) = (screen.left(), screen.top(), screen.right(), screen.bottom());
+    let edge = RESIZE_EDGE
+        .min(screen.width() / 2.0)
+        .min(screen.height() / 2.0);
+    let corner = RESIZE_CORNER
+        .min(screen.width() / 2.0)
+        .min(screen.height() / 2.0);
+    if edge <= 0.0 || corner <= 0.0 {
+        return Vec::new();
+    }
+    let mut handles = Vec::with_capacity(8);
+    // Edges stop at the corners so a corner always wins the hit test unambiguously.
+    if right - left > 2.0 * corner {
+        handles.push(ResizeHandle {
+            rect: Rect::from_min_max(pos2(left + corner, top), pos2(right - corner, top + edge)),
+            direction: ResizeDirection::North,
+            cursor: CursorIcon::ResizeVertical,
+            label: "Resize window top edge",
+        });
+        handles.push(ResizeHandle {
+            rect: Rect::from_min_max(
+                pos2(left + corner, bottom - edge),
+                pos2(right - corner, bottom),
+            ),
+            direction: ResizeDirection::South,
+            cursor: CursorIcon::ResizeVertical,
+            label: "Resize window bottom edge",
+        });
+    }
+    if bottom - top > 2.0 * corner {
+        handles.push(ResizeHandle {
+            rect: Rect::from_min_max(pos2(left, top + corner), pos2(left + edge, bottom - corner)),
+            direction: ResizeDirection::West,
+            cursor: CursorIcon::ResizeHorizontal,
+            label: "Resize window left edge",
+        });
+        handles.push(ResizeHandle {
+            rect: Rect::from_min_max(
+                pos2(right - edge, top + corner),
+                pos2(right, bottom - corner),
+            ),
+            direction: ResizeDirection::East,
+            cursor: CursorIcon::ResizeHorizontal,
+            label: "Resize window right edge",
+        });
+    }
+    handles.push(ResizeHandle {
+        rect: Rect::from_min_max(pos2(left, top), pos2(left + corner, top + corner)),
+        direction: ResizeDirection::NorthWest,
+        cursor: CursorIcon::ResizeNwSe,
+        label: "Resize window top-left corner",
+    });
+    handles.push(ResizeHandle {
+        rect: Rect::from_min_max(pos2(right - corner, top), pos2(right, top + corner)),
+        direction: ResizeDirection::NorthEast,
+        cursor: CursorIcon::ResizeNeSw,
+        label: "Resize window top-right corner",
+    });
+    handles.push(ResizeHandle {
+        rect: Rect::from_min_max(pos2(left, bottom - corner), pos2(left + corner, bottom)),
+        direction: ResizeDirection::SouthWest,
+        cursor: CursorIcon::ResizeNeSw,
+        label: "Resize window bottom-left corner",
+    });
+    handles.push(ResizeHandle {
+        rect: Rect::from_min_max(pos2(right - corner, bottom - corner), pos2(right, bottom)),
+        direction: ResizeDirection::SouthEast,
+        cursor: CursorIcon::ResizeNwSe,
+        label: "Resize window bottom-right corner",
+    });
+    handles
 }
 
 #[derive(Clone, Copy)]
