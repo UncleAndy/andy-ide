@@ -333,7 +333,11 @@ fn panels_section(ui: &mut egui::Ui, state: &mut AppState, dock: &mut egui_dock:
         // The way back stands at the top of the list, where it is seen before a person has unticked
         // anything: at the bottom of a section it scrolls out of reach exactly when it is wanted.
         if ui
-            .button("Put back")
+            .add(
+                Button::new("Put back")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Xs),
+            )
             .on_hover_text("A default layout, and the panels this build starts without put away")
             .clicked()
         {
@@ -401,7 +405,11 @@ fn tools_section(ui: &mut egui::Ui, state: &mut AppState) {
     let running = state.lsp_status.trim().to_owned();
     ui.horizontal(|ui| {
         if ui
-            .button("Restart the server")
+            .add(
+                Button::new("Restart the server")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Xs),
+            )
             .on_hover_text("Drops the running server and starts it again for the file in front")
             .clicked()
         {
@@ -718,7 +726,11 @@ fn about_section(ui: &mut egui::Ui, state: &mut AppState, ctx: &egui::Context) {
     }
     ui.add_space(8.0);
     if ui
-        .button("Open the log")
+        .add(
+            Button::new("Open the log")
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Xs),
+        )
         .on_hover_text("The file the window wrote while it ran")
         .clicked()
     {
