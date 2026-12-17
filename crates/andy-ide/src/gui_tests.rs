@@ -15165,6 +15165,45 @@ mod the_window_title_row {
     }
 
     #[test]
+    fn a_lost_release_does_not_latch_the_resize_edge() {
+        // Wayland can deliver the release after an interactive resize later than the new frame.
+        // egui then still believes the first drag is held, and `hovered()` is false for other
+        // widgets; the edge has to answer the next press event itself.
+        let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+        let at = gui
+            .harness
+            .get_by_label("Resize window right edge")
+            .rect()
+            .center();
+        let press = egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        gui.harness.event(egui::Event::PointerMoved(at));
+        gui.harness.event(press.clone());
+        gui.harness.step();
+        assert!(
+            commands(&gui.harness).iter().any(|command| matches!(
+                command,
+                egui::ViewportCommand::BeginResize(egui::ResizeDirection::East)
+            )),
+            "the first press did not start a resize"
+        );
+        // No release in between: the compositor may still owe us one.
+        gui.harness.event(press);
+        gui.harness.step();
+        assert!(
+            commands(&gui.harness).iter().any(|command| matches!(
+                command,
+                egui::ViewportCommand::BeginResize(egui::ResizeDirection::East)
+            )),
+            "a later press on the same edge was swallowed by the stale drag state"
+        );
+    }
+
+    #[test]
     fn the_window_buttons_stand_edge_to_edge() {
         let gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
         let minimize = gui.harness.get_by_label("Minimize window").rect();

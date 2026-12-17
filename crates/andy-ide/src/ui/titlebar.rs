@@ -123,12 +123,31 @@ pub fn resize_handles(ctx: &Context) {
             })
             .response;
         response.widget_info(|| WidgetInfo::labeled(Role::Pane, true, handle.label));
-        let response = response.on_hover_cursor(handle.cursor);
-        // Start on the press event itself, not on egui's drag state: after an interactive
-        // compositor resize a backend may not deliver the matching release, and a latch in egui
-        // would then swallow every later attempt at the same edge.
-        let pressed = ctx.input(|input| input.pointer.button_pressed(PointerButton::Primary));
-        if response.hovered() && pressed {
+        // The edge is read from the raw press event and pointer position, not from egui's
+        // interaction state. After an interactive Wayland resize the matching release can arrive
+        // late; egui then believes another widget is still being dragged, `Response::hovered()`
+        // is false for a while, and a trigger that asks it would ignore every attempt at the edge
+        // until the stale drag clears.
+        let over = ctx
+            .input(|input| input.pointer.hover_pos())
+            .is_some_and(|pos| handle.rect.contains(pos));
+        if over {
+            ctx.set_cursor_icon(handle.cursor);
+        }
+        let pressed = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } if handle.rect.contains(*pos)
+                )
+            })
+        });
+        if pressed {
             ctx.send_viewport_cmd(ViewportCommand::BeginResize(handle.direction));
         }
     }
