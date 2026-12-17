@@ -316,3 +316,8 @@ Node.js/pnpm или фронтенд-сборки; смену формата `.a
 - `cargo fmt --check`, `cargo clippy -D warnings` и полный `cargo test --workspace` зелёные;
   ни один ассерт не ослаблен; новые тесты моста темы, доступных имён и переключения темы есть.
 - Skill `andy-ide` дополнен реальными подводными камнями, найденными в работе.
+
+
+## 7. Именованные палитры (добавлено 18a5110)
+
+Помимо режимов `Dark`/`Light` добавлен выбор палитры `ThemePalette::{Agent, Neutral, Zinc, Stone, Blue, Green, Rose, Violet}`: `config.toml: palette = "Blue"` (`Agent` по умолчанию не пишется), переключатель — Settings → View → Palette. `ui::theme::{palette_of, apply_of, visuals_of, dock_style_of}` пересобирают тему при смене палитры; полный детерминированный прогон — 1041 passed / 0 failed.
