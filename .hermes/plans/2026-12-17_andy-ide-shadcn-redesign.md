@@ -23,8 +23,29 @@
 для потребителя это чистый Rust-крейт.
 
 **Состояние на 17.12.2026:** ветка `main`, `e42f00a build(deps): upgrade egui to 0.38.1` уже
-закоммичен, но ветка впереди `origin/main` на 1 коммит; `docs/design/agent-panel-concept.svg|png`
-лежат неотслеживаемыми. Версия workspace — `0.4.1`.
+закоммичен; `docs/design/agent-panel-concept.svg|png` лежат неотслеживаемыми. Версия workspace —
+`0.4.1`. Решения Andy: **интерфейс должен стать компактнее**, высоту таб-бара не увеличивать;
+vendor-патч `egui_dock` остаётся целиком.
+
+**Сделано к 17.12.2026:**
+
+- `7730852 feat(ui): install the shadcn-egui theme` — `shadcn-egui = "=0.10.1"` (плюс
+  `epaint_default_fonts = "=0.38.1"` для базового Ubuntu-Light), `Style::mira()`, палитры в
+  `ui::theme::{light_palette,dark_palette}`, `Theme::apply_with_fonts`, `sync_mode`; метрики
+  десктопа и шкала шрифтов сохранены (`9/13/13/13/18`, `window_margin = 6`, `item_spacing = (8,3)`,
+  `interact_size = (40,18)`), чтобы не сдвигать измеренные панели. `Theme::apply` вызывается один
+  раз на окно в `App::draw`; покадровые `set_visuals`/`all_styles_mut` убраны.
+- `d67be3e style(ui): adopt the agent-panel palette for the shadcn theme` — тёмная палитра с макета
+  (`#131923` фон, `#151D2B` бумага, `#1A2231` карточки, `#242E3E` границы, `#7AA2F7` акцент,
+  `#DCE7F8` текст, `#8492A8` приглушённый) и выведенная светлая; `dock_style`/`menu_fill`/
+  `tab_bar_fill` читают токены.
+- `b919537 feat(agent): use compact shadcn buttons in the panel` — кнопки шапки агента
+  (`Start`/`Stop`, `Sessions`, `New session`, `Remember`), `Save image` и кнопки формы сохранения
+  переведены на `Button` размера `Xs` (`mira`, 20 px).
+- Гейт после этих коммитов: `cargo fmt --check`, `cargo clippy --workspace --all-targets --offline
+  -- -D warnings`, `cargo test --workspace --offline --no-fail-fast -- --skip real_ --skip
+  rust_analyzer_answers` — **1040 passed, 0 failed** (один флак `the_wheel_walks_the_scrollback`
+  в параллельном прогоне, в одиночку зелёный; повторить на финальном гейте).
 
 ---
 
