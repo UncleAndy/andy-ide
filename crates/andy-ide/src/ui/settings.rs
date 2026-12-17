@@ -228,6 +228,20 @@ fn view_section(ui: &mut egui::Ui, state: &mut AppState, ctx: &egui::Context) {
     if theme != state.config.theme {
         state.config.theme = theme;
         state.save_config();
+        ctx.request_repaint();
+    }
+    ui.add_space(4.0);
+    let mut palette = state.config.palette;
+    ui.label("Palette");
+    ui.horizontal_wrapped(|ui| {
+        for candidate in ide_core::ThemePalette::ALL {
+            ui.selectable_value(&mut palette, candidate, candidate.title());
+        }
+    });
+    if palette != state.config.palette {
+        state.config.palette = palette;
+        state.save_config();
+        ctx.request_repaint();
     }
     ui.add_space(8.0);
 

@@ -293,14 +293,20 @@ impl App {
         // Reset *after* the chord has been offered: the flag read above is the one the previous frame's
         // drawing left behind, and a reset placed first would make it always false.
         self.state.agent.shown = false;
+        let palette_choice = self.state.config.palette;
         if !self.state.fonts_set {
             // Once per window: the shadcn theme installs fonts, colours, type scale and the
             // desktop metrics together. It must not run every frame: that would undo style
             // writes made anywhere else in the window.
             self.state.fonts_set = true;
-            crate::ui::theme::apply(ui.ctx(), self.state.config.theme);
+            crate::ui::theme::apply_of(ui.ctx(), self.state.config.theme, palette_choice);
+            self.state.theme_palette = Some(palette_choice);
         } else {
             crate::ui::theme::sync_mode(ui.ctx(), self.state.config.theme);
+            if self.state.theme_palette != Some(palette_choice) {
+                crate::ui::theme::apply_of(ui.ctx(), self.state.config.theme, palette_choice);
+                self.state.theme_palette = Some(palette_choice);
+            }
         }
         if !self.zoom_applied {
             self.zoom_applied = true;
@@ -358,10 +364,13 @@ impl App {
         // The menu band is a step darker than the panels under it, the way a window's own menu
         // strip stands off its client area.
         let menu_frame = egui::Frame::side_top_panel(ui.style())
-            .fill(crate::ui::theme::menu_fill(self.state.config.theme))
+            .fill(crate::ui::theme::menu_fill_of(
+                self.state.config.theme,
+                palette_choice,
+            ))
             .stroke(egui::Stroke::new(
                 1.0,
-                crate::ui::theme::visuals(self.state.config.theme)
+                crate::ui::theme::visuals_of(self.state.config.theme, palette_choice)
                     .widgets
                     .noninteractive
                     .bg_stroke
@@ -379,16 +388,21 @@ impl App {
         // not to the whole strip of the window.
         let status_theme = self.state.config.theme;
         let status_frame = egui::Frame::side_top_panel(ui.style())
-            .fill(crate::ui::theme::status_fill(status_theme))
+            .fill(crate::ui::theme::status_fill_of(
+                status_theme,
+                palette_choice,
+            ))
             .stroke(egui::Stroke::new(
                 1.0,
-                crate::ui::theme::palette(status_theme).border,
+                crate::ui::theme::palette_of(status_theme, palette_choice).border,
             ));
         egui::Panel::bottom("status_bar")
             .frame(status_frame)
             .show(ui, |ui| {
-                ui.visuals_mut().override_text_color =
-                    Some(crate::ui::theme::status_text(status_theme));
+                ui.visuals_mut().override_text_color = Some(crate::ui::theme::status_text_of(
+                    status_theme,
+                    palette_choice,
+                ));
                 crate::ui::status::bar(ui, &self.state);
             });
 
@@ -421,7 +435,8 @@ impl App {
             // space under the last row of a panel — between the row of facts and the edge a person
             // sees as the panel's end. The sides and the top keep theirs: there the margin is what
             // holds the text off the border.
-            let mut style = crate::ui::theme::dock_style(ui.style().as_ref(), theme);
+            let mut style =
+                crate::ui::theme::dock_style_of(ui.style().as_ref(), theme, palette_choice);
             style.tab.tab_body.inner_margin.bottom = 0;
             // For the checks that watch where the board of tabs sits: the dock paints its own
             // background, so its rectangle is not among the shapes a check can read.

@@ -21,6 +21,52 @@ pub enum Theme {
     Light,
 }
 
+/// A named colour palette on top of the light/dark mode. `Agent` is the
+/// blue-grey palette drawn from the agent-panel mockup; the others come from
+/// shadcn's own colour themes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePalette {
+    #[default]
+    Agent,
+    Neutral,
+    Zinc,
+    Stone,
+    Blue,
+    Green,
+    Rose,
+    Violet,
+}
+
+impl ThemePalette {
+    pub const ALL: [ThemePalette; 8] = [
+        ThemePalette::Agent,
+        ThemePalette::Neutral,
+        ThemePalette::Zinc,
+        ThemePalette::Stone,
+        ThemePalette::Blue,
+        ThemePalette::Green,
+        ThemePalette::Rose,
+        ThemePalette::Violet,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ThemePalette::Agent => "Agent",
+            ThemePalette::Neutral => "Neutral",
+            ThemePalette::Zinc => "Zinc",
+            ThemePalette::Stone => "Stone",
+            ThemePalette::Blue => "Blue",
+            ThemePalette::Green => "Green",
+            ThemePalette::Rose => "Rose",
+            ThemePalette::Violet => "Violet",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == ThemePalette::Agent
+    }
+}
+
 /// User settings.
 ///
 /// `default` at the container level makes every missing key fall back to
@@ -43,6 +89,8 @@ pub struct ServerSetting {
 #[serde(default)]
 pub struct Config {
     pub theme: Theme,
+    #[serde(default, skip_serializing_if = "ThemePalette::is_default")]
+    pub palette: ThemePalette,
     pub font_size: f32,
     /// How wide one indent step is, in columns; also how wide a tab is drawn.
     pub tab_width: u8,
@@ -78,6 +126,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
+            palette: ThemePalette::Agent,
             font_size: 14.0,
             tab_width: 4,
             indent_with_spaces: true,

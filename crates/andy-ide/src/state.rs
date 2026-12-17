@@ -277,6 +277,9 @@ pub struct AppState {
     /// the arrows an editor wants, and the window puts DejaVu Sans behind them (see
     /// [`crate::ui::fonts_with_fallback`]).
     pub(crate) fonts_set: bool,
+    /// The named palette last installed on the egui context, so a change of
+    /// `config.palette` re-applies the shadcn theme once.
+    pub(crate) theme_palette: Option<ide_core::ThemePalette>,
     pub config: Config,
     pub recent: Recent,
     pub project: Option<Project>,
@@ -474,6 +477,7 @@ impl AppState {
             config,
             palette: crate::ui::palette::Palette::default(),
             fonts_set: false,
+            theme_palette: None,
             fullscreen_asked: false,
             completion: crate::ui::completion::Completion::new(),
             signature: crate::ui::signature::Help::new(),

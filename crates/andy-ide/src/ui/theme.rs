@@ -8,7 +8,7 @@
 //! screen, because it is what is read. The dark theme stays egui's own.
 
 use egui::Color32;
-use ide_core::Theme;
+use ide_core::{Theme, ThemePalette as PaletteChoice};
 use shadcn_egui::{
     FontFiles, FontKind, FontSource, Metrics as ShadcnMetrics, Palette as ShadcnPalette,
     Style as ShadcnStyle, Theme as ShadcnTheme,
@@ -48,13 +48,23 @@ const DARK_LINK: Color32 = Color32::from_rgb(0x7A, 0xA2, 0xF7);
 
 /// The status bar is a neutral band like the menu, not a blue stripe: it reads against the
 /// panels in both themes and leaves colour to the statuses themselves.
+#[cfg(test)]
 pub fn status_fill(theme: Theme) -> Color32 {
-    palette(theme).popover
+    status_fill_of(theme, PaletteChoice::Agent)
+}
+
+pub fn status_fill_of(theme: Theme, choice: PaletteChoice) -> Color32 {
+    palette_of(theme, choice).popover
 }
 
 /// The words on the status bar.
+#[cfg(test)]
 pub fn status_text(theme: Theme) -> Color32 {
-    palette(theme).foreground
+    status_text_of(theme, PaletteChoice::Agent)
+}
+
+pub fn status_text_of(theme: Theme, choice: PaletteChoice) -> Color32 {
+    palette_of(theme, choice).foreground
 }
 
 /// The shadcn palette for each of the window's themes. The first integration keeps the
@@ -123,11 +133,34 @@ fn dark_palette() -> ShadcnPalette {
 }
 
 /// The palette of a window theme, for panels and the dock that read colours directly.
-pub fn palette(theme: Theme) -> ShadcnPalette {
-    match theme {
-        Theme::Dark => dark_palette(),
-        Theme::Light => light_palette(),
+/// The chosen named palette in the given mode. `Agent` is the mockup palette;
+/// the others are shadcn's own colour themes, with both modes supplied by the crate.
+pub fn palette_of(theme: Theme, choice: PaletteChoice) -> ShadcnPalette {
+    let dark = matches!(theme, Theme::Dark);
+    if choice == PaletteChoice::Agent {
+        return if dark {
+            dark_palette()
+        } else {
+            light_palette()
+        };
     }
+    let (base, tint, chart) = match choice {
+        PaletteChoice::Agent => ("neutral", "neutral", "neutral"),
+        PaletteChoice::Neutral => ("neutral", "neutral", "neutral"),
+        PaletteChoice::Zinc => ("zinc", "zinc", "zinc"),
+        PaletteChoice::Stone => ("stone", "stone", "stone"),
+        PaletteChoice::Blue => ("neutral", "blue", "blue"),
+        PaletteChoice::Green => ("neutral", "green", "green"),
+        PaletteChoice::Rose => ("neutral", "rose", "rose"),
+        PaletteChoice::Violet => ("neutral", "violet", "violet"),
+    };
+    ShadcnPalette::from_upstream(base, tint, chart, dark).unwrap_or_else(|| {
+        if dark {
+            dark_palette()
+        } else {
+            light_palette()
+        }
+    })
 }
 
 /// The body face the window has always used. shadcn's installer puts its own body first
@@ -149,9 +182,14 @@ static WINDOW_BODY: FontFiles = FontFiles {
 /// The shadcn theme the window uses: the dense `mira` style, our two palettes and a
 /// small radius. The type sizes stay the desktop's existing scale; the kit's own
 /// defaults (14 px body, 20 px heading) are larger and would move every measured row.
-pub fn shadcn_theme() -> ShadcnTheme {
-    let mut theme = ShadcnTheme::new(ShadcnStyle::mira(), light_palette(), dark_palette(), 6.0)
-        .fonts(&WINDOW_BODY, None);
+pub fn shadcn_theme_of(choice: PaletteChoice) -> ShadcnTheme {
+    let mut theme = ShadcnTheme::new(
+        ShadcnStyle::mira(),
+        palette_of(Theme::Light, choice),
+        palette_of(Theme::Dark, choice),
+        6.0,
+    )
+    .fonts(&WINDOW_BODY, None);
     theme.metrics = ShadcnMetrics {
         text_xs: 9.0,
         text_sm: 13.0,
@@ -169,12 +207,12 @@ pub fn shadcn_theme() -> ShadcnTheme {
 /// Installs the theme once, on the context, before the first pass (or at the first draw
 /// in a headless harness). `apply_with_fonts` keeps our DejaVu/OpenMoji fallbacks behind
 /// the theme's Inter; `metrics` restores the desktop density shadcn does not know about.
-pub fn apply(ctx: &egui::Context, theme: Theme) {
+pub fn apply_of(ctx: &egui::Context, theme: Theme, choice: PaletteChoice) {
     ctx.set_theme(match theme {
         Theme::Dark => egui::ThemePreference::Dark,
         Theme::Light => egui::ThemePreference::Light,
     });
-    shadcn_theme().apply_with_fonts(ctx, crate::ui::fonts_with_fallback());
+    shadcn_theme_of(choice).apply_with_fonts(ctx, crate::ui::fonts_with_fallback());
     ctx.all_styles_mut(metrics);
 }
 
@@ -194,8 +232,13 @@ pub fn sync_mode(ctx: &egui::Context, theme: Theme) {
 /// The colours the window is drawn in. These are the same tokens the shadcn theme
 /// installs, so panels that paint from `ui.visuals()` and panels that paint from
 /// [`palette`] stay on one system.
+#[cfg(test)]
 pub fn visuals(theme: Theme) -> egui::Visuals {
-    let palette = palette(theme);
+    visuals_of(theme, PaletteChoice::Agent)
+}
+
+pub fn visuals_of(theme: Theme, choice: PaletteChoice) -> egui::Visuals {
+    let palette = palette_of(theme, choice);
     let dark = matches!(theme, Theme::Dark);
     let mut visuals = if dark {
         egui::Visuals::dark()
@@ -238,21 +281,36 @@ pub fn visuals(theme: Theme) -> egui::Visuals {
 
 /// The fill of the menu bar: the popover token, the band a window's own menu strip
 /// stands on in shadcn.
+#[cfg(test)]
 pub fn menu_fill(theme: Theme) -> Color32 {
-    palette(theme).popover
+    menu_fill_of(theme, PaletteChoice::Agent)
+}
+
+pub fn menu_fill_of(theme: Theme, choice: PaletteChoice) -> Color32 {
+    palette_of(theme, choice).popover
 }
 
 /// The fill of the strip the tabs stand on.
+#[cfg(test)]
 pub fn tab_bar_fill(theme: Theme) -> Color32 {
-    palette(theme).background
+    tab_bar_fill_of(theme, PaletteChoice::Agent)
+}
+
+pub fn tab_bar_fill_of(theme: Theme, choice: PaletteChoice) -> Color32 {
+    palette_of(theme, choice).background
 }
 
 /// The look of the dock: the tab bar, the tabs and the body under them, taken from
 /// the shadcn tokens so the dock follows the same palette as the panels beside it.
+#[cfg(test)]
 pub fn dock_style(style: &egui::Style, theme: Theme) -> egui_dock::Style {
-    let palette = palette(theme);
+    dock_style_of(style, theme, PaletteChoice::Agent)
+}
+
+pub fn dock_style_of(style: &egui::Style, theme: Theme, choice: PaletteChoice) -> egui_dock::Style {
+    let palette = palette_of(theme, choice);
     let mut dock = egui_dock::Style::from_egui(style);
-    dock.tab_bar.bg_fill = tab_bar_fill(theme);
+    dock.tab_bar.bg_fill = tab_bar_fill_of(theme, choice);
     dock.tab_bar.hline_color = palette.border;
     dock.tab.tab_body.bg_fill = palette.background;
     dock.tab.inactive.bg_fill = palette.secondary;
@@ -527,6 +585,27 @@ mod tests {
                 "the menu reads {:.2}:1 on its band in {theme:?}",
                 contrast(ink, menu)
             );
+        }
+    }
+
+    #[test]
+    fn every_named_palette_is_available_and_keeps_text_readable() {
+        for choice in PaletteChoice::ALL {
+            for theme in [Theme::Dark, Theme::Light] {
+                let visuals = visuals_of(theme, choice);
+                let ink = visuals.override_text_color.expect("a text colour");
+                for (surface, what) in [
+                    (visuals.panel_fill, "the panels"),
+                    (visuals.window_fill, "the window"),
+                    (visuals.extreme_bg_color, "the editor"),
+                ] {
+                    assert!(
+                        contrast(ink, surface) >= 3.0,
+                        "{choice:?} {theme:?}: {what} read {:.2}:1",
+                        contrast(ink, surface)
+                    );
+                }
+            }
         }
     }
 
