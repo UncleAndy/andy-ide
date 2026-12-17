@@ -46,6 +46,17 @@ vendor-патч `egui_dock` остаётся целиком.
   -- -D warnings`, `cargo test --workspace --offline --no-fail-fast -- --skip real_ --skip
   rust_analyzer_answers` — **1040 passed, 0 failed** (один флак `the_wheel_walks_the_scrollback`
   в параллельном прогоне, в одиночку зелёный; повторить на финальном гейте).
+- `fc34c88 style(status): give the status bar the shadcn neutral band` — строка состояния больше не
+  синяя плашка VS Code: `theme::status_fill`/`status_text` берут `popover`/`foreground`, добавлен тест
+  контраста; меню и `dock_style` уже читали токены. Нижняя часть задачи 2 закрыта.
+- `f7f4bf4 feat(ui): use compact shadcn buttons in dialogs and panels` — кнопки `prompt` (все
+  вопросы закрытия/удаления), `rename`, `folder`, `search`, `tree` (контекстное меню), `git` и
+  `settings` переведены на `Button` размера `Xs` (20 px); все 728 тестов бинаря зелёные.
+- **Наблюдение для Task 4:** `shadcn-egui::components::input::Input` в форме сохранения картинки
+  (`agent.rs::save_form`) ломает `markdown_images_gui::m15`: `harness.run()` не успокаивается
+  из-за бесконечного repaint `scroll_area.rs:1675` (тест падает уже на старте окна). Поле вернули
+  на `egui::TextEdit`; прежде чем менять поля на `Input`, проверить этот тест и причину repaint
+  (вероятно, Input/TextEntry просит фокус или кадр в scroll area).
 
 ---
 
