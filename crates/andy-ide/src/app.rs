@@ -1301,6 +1301,13 @@ fn panels_menu(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab
 
 fn menu_bar(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>) {
     egui::MenuBar::new().ui(ui, |ui| {
+        // The window has no desktop frame outside macOS, so the menu row is its title bar too:
+        // the empty part drags the window, and the caption buttons stand at the right.
+        crate::ui::titlebar::drag_region(ui);
+        let inset = crate::ui::titlebar::menu_inset();
+        if inset > 0.0 {
+            ui.add_space(inset);
+        }
         // The order a desktop's editor has: what is done to the window's files, what is done to the
         // text, how it is looked at, where to go in it, what is managed beside it, and what is said
         // about the program. The panels keep a menu of their own — a panel is a place, not a way of
@@ -1438,6 +1445,7 @@ fn menu_bar(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>) 
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::ui::titlebar::captions(ui);
             match &state.project {
                 Some(project) => ui.label(display_name(project.root())),
                 None => ui.weak("no project"),

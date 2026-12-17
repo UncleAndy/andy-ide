@@ -98,22 +98,33 @@ impl Args {
 /// exists: the window manager has to know on the first frame, and asking for it
 /// afterwards means the window is seen at its old size first.
 fn options(config: &ide_core::Config) -> eframe::NativeOptions {
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 800.0])
+        // The title carries the build: which commit the window in front of a person was made from.
+        // `ANDY_IDE_COMMIT` comes from `build.rs`; see the note there for why it is worth a title.
+        .with_title(format!(
+            "andy-ide {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            env!("ANDY_IDE_COMMIT")
+        ))
+        .with_maximized(config.window_maximized)
+        // The icon of the window is the icon of the application: a task bar, a window list and
+        // an alt-tab switcher show whatever the window carries, and a program with no icon of
+        // its own is a grey square in all three. The file is the same one the packaging turns
+        // into `.ico` and `.icns`, so there is one picture of this program everywhere.
+        .with_icon(load_icon());
+    // The window's own menu row is the title bar (see `ui::titlebar`): no desktop frame outside
+    // macOS, and macOS keeps its traffic lights over a full-size content view.
+    let viewport = if cfg!(target_os = "macos") {
+        viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
+    } else {
+        viewport.with_decorations(false)
+    };
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            // The title carries the build: which commit the window in front of a person was made from.
-            // `ANDY_IDE_COMMIT` comes from `build.rs`; see the note there for why it is worth a title.
-            .with_title(format!(
-                "andy-ide {} ({})",
-                env!("CARGO_PKG_VERSION"),
-                env!("ANDY_IDE_COMMIT")
-            ))
-            .with_maximized(config.window_maximized)
-            // The icon of the window is the icon of the application: a task bar, a window list and
-            // an alt-tab switcher show whatever the window carries, and a program with no icon of
-            // its own is a grey square in all three. The file is the same one the packaging turns
-            // into `.ico` and `.icns`, so there is one picture of this program everywhere.
-            .with_icon(load_icon()),
+        viewport,
         ..Default::default()
     }
 }
@@ -257,6 +268,22 @@ mod tests {
             icon.rgba[middle + 3] > 0,
             "the middle of the icon is transparent"
         );
+    }
+
+    #[test]
+    fn the_window_uses_the_application_title_bar() {
+        let viewport = options(&ide_core::Config::default()).viewport;
+        if cfg!(target_os = "macos") {
+            assert_eq!(viewport.titlebar_shown, Some(false));
+            assert_eq!(viewport.title_shown, Some(false));
+            assert_eq!(viewport.fullsize_content_view, Some(true));
+        } else {
+            assert_eq!(
+                viewport.decorations,
+                Some(false),
+                "the desktop still draws a title bar over the application's menu row"
+            );
+        }
     }
 
     #[test]

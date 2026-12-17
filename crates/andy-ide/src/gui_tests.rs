@@ -15089,3 +15089,78 @@ mod markdown_images_gui {
         );
     }
 }
+
+/// The application title row: the window has no desktop frame outside macOS, so the menu row
+/// has to carry the drag handle and the caption buttons itself.
+mod the_window_title_row {
+    use super::*;
+
+    fn commands(harness: &Harness<'static, App>) -> Vec<egui::ViewportCommand> {
+        harness
+            .output()
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_menu_row_carries_the_window_buttons() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+
+        gui.harness.get_by_label("Minimize window").click();
+        gui.harness.step();
+        let asked = commands(&gui.harness);
+        assert!(
+            asked
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Minimized(true))),
+            "the minimize button did not ask the backend to minimize the window: {asked:?}"
+        );
+
+        gui.harness.get_by_label("Maximize window").click();
+        gui.harness.step();
+        let asked = commands(&gui.harness);
+        assert!(
+            asked
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Maximized(true))),
+            "the maximize button did not ask the backend to maximize the window: {asked:?}"
+        );
+
+        gui.harness.get_by_label("Close window").click();
+        gui.harness.step();
+        let asked = commands(&gui.harness);
+        assert!(
+            asked
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Close)),
+            "the close button did not ask the window to close: {asked:?}"
+        );
+    }
+
+    #[test]
+    fn dragging_the_empty_menu_row_moves_the_window() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+        let bar = gui.harness.get_by_label("Window title bar").rect();
+        let from = egui::pos2(bar.center().x, bar.top() + 6.0);
+        gui.harness.event(egui::Event::PointerMoved(from));
+        gui.harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        gui.harness.step();
+        gui.harness
+            .event(egui::Event::PointerMoved(egui::pos2(from.x + 12.0, from.y)));
+        gui.harness.step();
+        let asked = commands(&gui.harness);
+        assert!(
+            asked
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::StartDrag)),
+            "dragging the empty title row did not start a window drag: {asked:?}"
+        );
+    }
+}
