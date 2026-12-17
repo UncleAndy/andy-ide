@@ -62,6 +62,15 @@ vendor-патч `egui_dock` остаётся целиком.
   превращается в `CancelPrompt`). Тесты prompt/закрытия окна зелёные.
 - `bd58329 feat(folder): show the folder picker as a shadcn dialog` — выбор папки проекта переведён
   на `Dialog`; тесты `opening_a_project` (4/4) зелёные.
+- `8c026ea feat(rename): show the rename modal as a shadcn dialog` + `d5c2ffb fix(rename): drop the
+  unused reply initializer` — переименование на `Dialog` (включая превью), клиппи чистый.
+- `d652f92 feat(agent): use compact shadcn buttons in cards and composer` — `Answer`, отказ,
+  `Cancel` и `Send` в панели агента на `Button` `Xs`; `the_agent_panel::` — 92/92.
+- **Финальный гейт:** `cargo fmt --check`, `cargo clippy --workspace --all-targets --offline -- -D
+  warnings` — чисто; полный детерминированный прогон `cargo test --workspace --offline
+  --no-fail-fast -- --skip real_ --skip rust_analyzer_answers` — 1039 passed / 1 flaky
+  (`another_agent_from_the_list...` в изоляции зелёный; `the_wheel_walks_the_scrollback` также
+  известный флак в параллельном прогоне), перепрогнать на финальном gate.
 - **Наблюдение для Task 4:** `shadcn-egui::components::input::Input` в форме сохранения картинки
   (`agent.rs::save_form`) ломает `markdown_images_gui::m15`: `harness.run()` не успокаивается
   из-за бесконечного repaint `scroll_area.rs:1675` (тест падает уже на старте окна). Поле вернули
