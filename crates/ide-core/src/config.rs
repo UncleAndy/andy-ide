@@ -90,6 +90,11 @@ pub const TABS_HEIGHT_MIN: u8 = 12;
 pub const TABS_HEIGHT_MAX: u8 = 24;
 /// The height of the tab strip when the settings say nothing: egui_stack's own.
 pub const DEFAULT_TABS_HEIGHT: u8 = 24;
+/// The least and most a panel's top band may be asked to take, in points.
+pub const HEADER_HEIGHT_MIN: u8 = 24;
+pub const HEADER_HEIGHT_MAX: u8 = 64;
+/// The least height of a panel's top band when the settings say nothing.
+pub const DEFAULT_HEADER_HEIGHT: u8 = 24;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -102,6 +107,10 @@ pub struct Config {
     pub tab_width: u8,
     /// Height of the strip of panel tabs, in points.
     pub tabs_height: u8,
+    /// The least height of the top band of the Agent panel, in points.
+    pub agent_header_height: u8,
+    /// The least height of the top band of the Git panel, in points.
+    pub git_header_height: u8,
     /// Whether an indent step is written with spaces; a tab otherwise.
     pub indent_with_spaces: bool,
     pub show_hidden: bool,
@@ -138,6 +147,8 @@ impl Default for Config {
             font_size: 14.0,
             tab_width: 4,
             tabs_height: DEFAULT_TABS_HEIGHT,
+            agent_header_height: DEFAULT_HEADER_HEIGHT,
+            git_header_height: DEFAULT_HEADER_HEIGHT,
             indent_with_spaces: true,
             show_hidden: false,
             trim_trailing_whitespace: false,
@@ -163,6 +174,12 @@ impl Config {
         match toml::from_str::<Config>(&text) {
             Ok(mut config) => {
                 config.tabs_height = config.tabs_height.clamp(TABS_HEIGHT_MIN, TABS_HEIGHT_MAX);
+                config.agent_header_height = config
+                    .agent_header_height
+                    .clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX);
+                config.git_header_height = config
+                    .git_header_height
+                    .clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX);
                 config
             }
             Err(error) => {

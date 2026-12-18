@@ -182,9 +182,16 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     if state.agent.connecting {
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
-    header(ui, state);
-    state.agent.card_rect = None;
-    ui.separator();
+    let header_height = f32::from(
+        state
+            .config
+            .agent_header_height
+            .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
+    );
+    super::top_band(ui, header_height, |ui| {
+        header(ui, state);
+        state.agent.card_rect = None;
+    });
     transcript(ui, state);
     if let_go_of_selection {
         // The highlight has done its job: the words are in the clipboard, and a wash left behind would

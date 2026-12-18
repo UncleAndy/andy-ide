@@ -38,41 +38,48 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     state.git.refresh_on_panel();
 
     let mut asked = None;
-    ui.horizontal(|ui| {
-        branch_menu(ui, state, &mut asked);
-        ui.separator();
-        let total = state.git.changes.len();
-        ui.weak(format!(
-            "{total} {}",
-            if total == 1 { "change" } else { "changes" }
-        ));
-        // The two windows this panel has onto the repository, as a choice inside the tab and not
-        // as tabs of their own. A panel that opened another panel would take the person away
-        // from the list they were reading — and the list is where they were.
-        if ui
-            .selectable_label(!state.git.history, "Changes")
-            .on_hover_text("What is staged and what is only on disk")
-            .clicked()
-        {
-            state.git.history = false;
-        }
-        if ui
-            .selectable_label(state.git.history, "History")
-            .on_hover_text("The commits behind HEAD")
-            .clicked()
-        {
-            state.git.history = true;
-        }
-        // The commands that change the repository stand in the corner of the row, away from the
-        // switches that only change what is shown: beside a `Changes`, a `Fetch` read like one more
-        // way to look at the list. The corner is far enough that a line between them is noise.
-        if state.git.has_remote {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                remote_buttons(ui, state);
-            });
-        }
+    let header_height = f32::from(
+        state
+            .config
+            .git_header_height
+            .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
+    );
+    super::top_band(ui, header_height, |ui| {
+        ui.horizontal(|ui| {
+            branch_menu(ui, state, &mut asked);
+            ui.separator();
+            let total = state.git.changes.len();
+            ui.weak(format!(
+                "{total} {}",
+                if total == 1 { "change" } else { "changes" }
+            ));
+            // The two windows this panel has onto the repository, as a choice inside the tab and not
+            // as tabs of their own. A panel that opened another panel would take the person away
+            // from the list they were reading — and the list is where they were.
+            if ui
+                .selectable_label(!state.git.history, "Changes")
+                .on_hover_text("What is staged and what is only on disk")
+                .clicked()
+            {
+                state.git.history = false;
+            }
+            if ui
+                .selectable_label(state.git.history, "History")
+                .on_hover_text("The commits behind HEAD")
+                .clicked()
+            {
+                state.git.history = true;
+            }
+            // The commands that change the repository stand in the corner of the row, away from the
+            // switches that only change what is shown: beside a `Changes`, a `Fetch` read like one more
+            // way to look at the list. The corner is far enough that a line between them is noise.
+            if state.git.has_remote {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    remote_buttons(ui, state);
+                });
+            }
+        });
     });
-    ui.separator();
 
     // The diff of what is picked, under the list: one change, line by line, without leaving the
     // panel that lists it. A fresh one opens the pane by itself, because a diff that was asked

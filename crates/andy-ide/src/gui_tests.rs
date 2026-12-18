@@ -7239,6 +7239,64 @@ mod the_settings {
     }
 
     #[test]
+    fn the_panel_header_heights_are_chosen_in_view_and_kept() {
+        let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+        gui.settle();
+        gui.app_mut()
+            .state
+            .settings
+            .open_at(Some(crate::ui::settings::Section::View));
+        gui.settle();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.config.agent_header_height,
+            ide_core::DEFAULT_HEADER_HEIGHT,
+            "the Agent header starts with a height that is not the default"
+        );
+        assert_eq!(
+            gui.app().state.config.git_header_height,
+            ide_core::DEFAULT_HEADER_HEIGHT,
+            "the Git header starts with a height that is not the default"
+        );
+
+        for (label, read, field) in [
+            (
+                "Agent header height",
+                (|state: &crate::state::AppState| state.config.agent_header_height)
+                    as fn(&crate::state::AppState) -> u8,
+                "agent_header_height",
+            ),
+            (
+                "Git header height",
+                (|state: &crate::state::AppState| state.config.git_header_height)
+                    as fn(&crate::state::AppState) -> u8,
+                "git_header_height",
+            ),
+        ] {
+            let slider = gui
+                .harness
+                .get_by_role_and_label(egui::accesskit::Role::Slider, label);
+            slider.click();
+            gui.settle();
+            let chosen = read(&gui.app().state);
+            assert!(
+                (ide_core::HEADER_HEIGHT_MIN..=ide_core::HEADER_HEIGHT_MAX).contains(&chosen),
+                "{label} set a value outside the range: {chosen}"
+            );
+            assert_ne!(
+                chosen,
+                ide_core::DEFAULT_HEADER_HEIGHT,
+                "the press on {label} did not move its value"
+            );
+            assert!(
+                written_config(&gui).contains(&format!("{field} = {chosen}")),
+                "{label} was not written down: {}",
+                written_config(&gui)
+            );
+        }
+    }
+
+    #[test]
     fn a_scale_change_does_not_push_the_dialog_off_the_window() {
         // The dialog asks the window for its room every frame, but the modal's area hands the content
         // the size it had on the frame before: a dialog that only said how small it may be kept the

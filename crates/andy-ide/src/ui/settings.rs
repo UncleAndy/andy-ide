@@ -14,7 +14,7 @@ use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 
 use crate::state::{AppState, DEFAULT_FONT_SIZE};
 use crate::ui::Tab;
-use ide_core::{TABS_HEIGHT_MAX, TABS_HEIGHT_MIN};
+use ide_core::{HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, TABS_HEIGHT_MAX, TABS_HEIGHT_MIN};
 
 /// The sizes the dialog offers by hand. Every press lands on one of them, never between two: a slider
 /// moves its handle to where the pointer pressed, so touching one either magnified the window or shrank
@@ -256,6 +256,48 @@ fn view_section(ui: &mut egui::Ui, state: &mut AppState, ctx: &egui::Context) {
         .changed()
     {
         state.config.tabs_height = tabs_height.clamp(TABS_HEIGHT_MIN, TABS_HEIGHT_MAX);
+        state.save_config();
+        ctx.request_repaint();
+    }
+    ui.add_space(8.0);
+
+    let mut agent_header_height = state.config.agent_header_height;
+    if ui
+        .add(
+            egui::Slider::new(
+                &mut agent_header_height,
+                HEADER_HEIGHT_MIN..=HEADER_HEIGHT_MAX,
+            )
+            .text("Agent header height")
+            .suffix(" px"),
+        )
+        .on_hover_text(
+            "The least height of the Agent panel's top band; a longer status keeps its room",
+        )
+        .changed()
+    {
+        state.config.agent_header_height =
+            agent_header_height.clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX);
+        state.save_config();
+        ctx.request_repaint();
+    }
+    ui.add_space(8.0);
+
+    let mut git_header_height = state.config.git_header_height;
+    if ui
+        .add(
+            egui::Slider::new(
+                &mut git_header_height,
+                HEADER_HEIGHT_MIN..=HEADER_HEIGHT_MAX,
+            )
+            .text("Git header height")
+            .suffix(" px"),
+        )
+        .on_hover_text("The least height of the Git panel's top band")
+        .changed()
+    {
+        state.config.git_header_height =
+            git_header_height.clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX);
         state.save_config();
         ctx.request_repaint();
     }

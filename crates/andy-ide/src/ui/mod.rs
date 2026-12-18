@@ -28,6 +28,20 @@ pub mod theme;
 pub mod titlebar;
 pub mod tree;
 
+/// Draws a panel's top band at least `height` points tall, then the rule that separates it from
+/// the rest of the panel. The content keeps its own height when it needs more than the setting:
+/// a long status or the Agent's setup rows are never clipped to fit a chosen number.
+pub(crate) fn top_band(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui)) {
+    let before = ui.cursor().top();
+    add_contents(ui);
+    let used = ui.cursor().top() - before;
+    let extra = (height - used).max(0.0);
+    if extra > 0.0 {
+        ui.add_space(extra);
+    }
+    ui.separator();
+}
+
 use egui::{Id, Ui, WidgetText};
 use egui_stack::TabViewer;
 
