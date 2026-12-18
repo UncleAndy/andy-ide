@@ -20,8 +20,7 @@ uploaded by hand.
      export CARGO_TARGET_DIR=$HOME/.cache/andy-ide-target
      cargo fmt --check
      cargo clippy --workspace --all-targets -- -D warnings
-     cargo test --workspace --no-fail-fast -- --skip real_
-     cargo test -p andy-ide --bin andy-ide real_ -- --test-threads=1'
+     cargo test --workspace --offline --no-fail-fast'
    ```
 
 The toolchain is the one in `rust-toolchain.toml` (1.95.0), installed by `rustup` on the runner — the
@@ -55,7 +54,7 @@ The last push is the release: `.github/workflows/release.yml` runs on `v*`.
 | `linux` | ubuntu-22.04, ubuntu-24.04-arm | `andy-ide-<version>-{x86_64,aarch64}-unknown-linux-gnu.tar.gz` |
 | `appimage` | ubuntu-22.04 | `andy-ide-<version>-x86_64.AppImage`, unpacked once to prove it holds the program |
 | `windows` | windows-latest | `andy-ide-<version>-x86_64-pc-windows-msvc.zip` |
-| `macos` | macos-14 | both architectures `lipo`-ed into one, `andy-ide-<version>-universal.app.zip` |
+| `macos` | macos-26-intel | both architectures `lipo`-ed into one, `andy-ide-<version>-universal.app.zip` (optional: `continue-on-error`) |
 | `publish` | ubuntu-24.04 | one `SHA256SUMS`, the notes, one release page |
 
 Ubuntu 22.04 is not an accident: glibc 2.35 is the oldest the release is expected to run on, and a

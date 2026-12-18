@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] — 2026-12-18
+
+A follow-up release to 0.5.0: the editor has its own colour schemes and fonts, every panel's top block and the Editor/Terminal inner tabs live in rounded bubbles with shared height controls, and the dock now uses `egui_stack`.
+
+### Editor
+
+- Editor colours and fonts are independent of the window theme and global font size: Settings → Editor selects `Editor theme`, `Editor font` and `Editor font size`, saved in `config.toml` as `editor_theme`, `editor_font` and `editor_font_size`. `Editor theme` defaults to `Auto` (follow the interface Dark/Light); the fixed schemes are Dark, Light, Monokai, Dracula, One Dark, Solarized Dark, Solarized Light, GitHub Dark, Borland, Cobalt, Cobalt2, Night Owl, Tokyo Night and Nord, with palettes checked against their official upstream sources.
+- `Editor font` chooses Hack (default), JetBrains Mono or Geist Mono; the editor uses separate named font families so the interface, Markdown and terminal monospace text stay unchanged. `Editor font size` ranges from 8 to 32 pt and defaults to 13 pt.
+- Each scheme paints the editor background, foreground, syntax tokens, selection, occurrence, search matches, caret, gutter and git margin marks.
+
+### Panels and layout
+
+- Every panel top information/action band (Projects, Problems, Diff, Git, Agent) draws in a rounded bubble of exactly the chosen height with its controls centred; Git and Agent use the shared setting instead of separate height settings.
+- Editor file tabs and Terminal session tabs draw in the same rounded bubble; the active inner tab is marked by a bold label and the selection background.
+- Settings → View has shared `Panel header height` and `Inner tabs height` controls (13–64 px, default 24 px), alongside `Tabs height` (13–24 px); the values are clamped on load and saved as `header_height`, `inner_tabs_height` and `tabs_height`.
+- History is no longer offered in the Panels menu, Settings → Panels or the command palette, since history is shown in Git; a saved layout carrying History drops that tab on load.
+
+### Dock and dependencies
+
+- The dock moved from the vendored `egui_dock` 0.23.0 patch to `egui_stack` 0.33.0 with the `serde` feature, and the unused `vendor/egui_dock` tree was removed.
+- `shadcn-egui = 0.10.1` enables the `font-jetbrains-mono` and `font-geist-mono` features for the editor font choices.
+
+### Tests
+
+- New GUI and configuration checks cover the panel header and inner-tab geometry and centring, the shared height settings, the retired History panel, and the editor theme and font selection.
+
 ## [0.5.0] — 2026-12-18
 
 A feature release: a new shadcn-egui interface with named colour palettes, an application title bar
