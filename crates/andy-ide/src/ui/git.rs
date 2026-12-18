@@ -80,7 +80,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
             }
         });
     });
-    ui.separator();
+    ui.add_space(6.0);
 
     // The diff of what is picked, under the list: one change, line by line, without leaving the
     // panel that lists it. A fresh one opens the pane by itself, because a diff that was asked

@@ -28,9 +28,10 @@ pub mod theme;
 pub mod titlebar;
 pub mod tree;
 
-/// Draws a panel's top band exactly `height` points tall and centres its content vertically.
-/// The band has its own clip: a control taller than a very short band is cut at both ends rather
-/// than spilling over the panels above or below it. The caller draws the rule under the band.
+/// Draws a panel's top band as a rounded bubble exactly `height` points tall and centres its
+/// content vertically inside it. The band has its own clip: a control taller than a very short
+/// band is cut at both ends rather than spilling over the panels above or below it. The caller
+/// leaves the gap after the bubble.
 pub(crate) fn top_band(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui)) {
     // Allocate the band without the item spacing after it: the chosen height is the whole band,
     // and the content is centred in that full height.
@@ -41,10 +42,20 @@ pub(crate) fn top_band(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut 
         egui::Sense::hover(),
     );
     ui.spacing_mut().item_spacing.y = gap;
+    ui.painter().rect(
+        rect,
+        egui::CornerRadius::same(6),
+        ui.visuals().faint_bg_color,
+        ui.visuals().widgets.noninteractive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
     // The content is laid out in a room tall enough to centre it around the band, then clipped
     // to the band: this keeps it centred even when the band is shorter than the controls.
     let room = rect.height().max(256.0);
-    let frame = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), room));
+    let frame = egui::Rect::from_center_size(
+        rect.center(),
+        egui::vec2((rect.width() - 16.0).max(0.0), room),
+    );
     let mut band = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(frame)

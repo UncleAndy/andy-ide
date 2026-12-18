@@ -1472,7 +1472,7 @@ fn header(ui: &mut Ui, state: &mut AppState) {
     // The row the agent is set up at comes back the moment it is no longer in hand: while it is
     // trying, the command is what is being tried, and it is not edited under the attempt's feet.
     if state.agent.in_hand() {
-        ui.separator();
+        ui.add_space(6.0);
         return;
     }
     let in_hand = state.agent.in_hand();
@@ -1498,7 +1498,7 @@ fn header(ui: &mut Ui, state: &mut AppState) {
         )
         .on_hover_text("The program that speaks ACP, with its arguments");
     });
-    ui.separator();
+    ui.add_space(6.0);
 }
 
 /// Everything said so far, the newest at the bottom.
