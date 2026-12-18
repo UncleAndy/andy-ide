@@ -182,16 +182,8 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     if state.agent.connecting {
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
-    let header_height = f32::from(
-        state
-            .config
-            .agent_header_height
-            .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
-    );
-    super::top_band(ui, header_height, |ui| {
-        header(ui, state);
-        state.agent.card_rect = None;
-    });
+    header(ui, state);
+    state.agent.card_rect = None;
     transcript(ui, state);
     if let_go_of_selection {
         // The highlight has done its job: the words are in the clipboard, and a wash left behind would
@@ -1326,131 +1318,139 @@ fn short_tokens(tokens: u64) -> String {
 /// protocol, and the list of them is never complete. The menu writes a command into the
 /// field — choosing `Hermes` fills in `hermes acp` — and the field is what runs.
 fn header(ui: &mut Ui, state: &mut AppState) {
+    let header_height = f32::from(
+        state
+            .config
+            .agent_header_height
+            .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
+    );
     // A status that does not fit the row is drawn under it, on as many lines as it needs. The
     // refusal an agent answers a project with is a paragraph, and a paragraph laid out in a row
     // runs past the edge of the window: the end of it is a fact nobody can read.
     let mut under: Option<String> = None;
-    ui.horizontal(|ui| {
-        let chosen = state
-            .agent
-            .chosen
-            .clone()
-            .unwrap_or_else(|| "no agent".to_owned());
-        let mut named = chosen.clone();
-        let choice = egui::ComboBox::from_id_salt("agent-choice")
-            .selected_text(chosen.clone())
-            .show_ui(ui, |ui| {
-                for agent in &state.agent.registry.agents {
-                    ui.selectable_value(&mut named, agent.name.clone(), &agent.name);
-                }
+    super::top_band(ui, header_height, |ui| {
+        ui.horizontal_centered(|ui| {
+            let chosen = state
+                .agent
+                .chosen
+                .clone()
+                .unwrap_or_else(|| "no agent".to_owned());
+            let mut named = chosen.clone();
+            let choice = egui::ComboBox::from_id_salt("agent-choice")
+                .selected_text(chosen.clone())
+                .show_ui(ui, |ui| {
+                    for agent in &state.agent.registry.agents {
+                        ui.selectable_value(&mut named, agent.name.clone(), &agent.name);
+                    }
+                });
+            // The combo has no visible label of its own, so its accessible name is set here:
+            // without a name a screen reader sees a nameless box, and the test harness refuses it.
+            choice.response.widget_info(|| {
+                let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Agent");
+                info.current_text_value = Some(chosen.clone());
+                info
             });
-        // The combo has no visible label of its own, so its accessible name is set here:
-        // without a name a screen reader sees a nameless box, and the test harness refuses it.
-        choice.response.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Agent");
-            info.current_text_value = Some(chosen.clone());
-            info
-        });
-        if named != chosen {
-            // Another agent is another conversation, and the one chosen is opened at once.
-            state.agent.switch_agent(&named);
-        }
+            if named != chosen {
+                // Another agent is another conversation, and the one chosen is opened at once.
+                state.agent.switch_agent(&named);
+            }
 
-        // The button says what the panel is doing, not only what a process is doing: between one
-        // attempt of the reconnect loop and the next there is no process, and `Start` sitting there
-        // was a button that could only begin the same broken attempt again.
-        let in_hand = state.agent.in_hand();
-        let label = if in_hand { "Stop" } else { "Start" };
-        let start_variant = if in_hand {
-            ButtonVariant::Outline
-        } else {
-            ButtonVariant::Default
-        };
-        if ui
-            .add(
-                Button::new(label)
-                    .variant(start_variant)
-                    .size(ButtonSize::Xs),
-            )
-            .on_hover_text("Start the agent, or stop it and the attempts to bring it back")
-            .clicked()
-        {
-            if in_hand {
-                state.agent.stop();
-                state.agent.status = "stopped".to_owned();
+            // The button says what the panel is doing, not only what a process is doing: between one
+            // attempt of the reconnect loop and the next there is no process, and `Start` sitting there
+            // was a button that could only begin the same broken attempt again.
+            let in_hand = state.agent.in_hand();
+            let label = if in_hand { "Stop" } else { "Start" };
+            let start_variant = if in_hand {
+                ButtonVariant::Outline
             } else {
-                state.agent.start();
-            }
-        }
-        let running = state.agent.running();
-        let sessions_button = ui
-            .add_enabled(
-                running,
-                Button::new("Sessions")
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Xs),
-            )
-            .on_hover_text("Move to another conversation this project kept");
-        state.agent.sessions_button = Some(sessions_button.rect);
-        if sessions_button.clicked() {
-            state.agent.open_sessions();
-        }
-        if ui
-            .add(
-                Button::new("New session")
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Xs),
-            )
-            .on_hover_text("Forget the conversation this project kept and start a fresh one")
-            .clicked()
-        {
-            state.agent.new_session();
-        }
-        if ui
-            .add_enabled(
-                !running,
-                Button::new("Remember")
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Xs),
-            )
-            .on_hover_text("Write this command into agents.toml")
-            .clicked()
-        {
-            state.agent.remember();
-        }
-        ui.separator();
-        if state.agent.connecting {
-            // The steps of a start, and a mark that moves: the step says what is happening,
-            // and the moving mark is the proof that it still is. A line that sits still
-            // while a real agent takes its time to answer looks like a hang.
-            let phase = state.agent.connecting_step();
-            let dots = match (ui.input(|input| input.time) * 2.0) as usize % 3 {
-                0 => "\u{2026}",
-                1 => "..",
-                _ => ".",
+                ButtonVariant::Default
             };
-            let said = format!("{phase}{dots}");
-            if room_for(ui, &said) {
-                ui.weak(said);
+            if ui
+                .add(
+                    Button::new(label)
+                        .variant(start_variant)
+                        .size(ButtonSize::Xs),
+                )
+                .on_hover_text("Start the agent, or stop it and the attempts to bring it back")
+                .clicked()
+            {
+                if in_hand {
+                    state.agent.stop();
+                    state.agent.status = "stopped".to_owned();
+                } else {
+                    state.agent.start();
+                }
+            }
+            let running = state.agent.running();
+            let sessions_button = ui
+                .add_enabled(
+                    running,
+                    Button::new("Sessions")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs),
+                )
+                .on_hover_text("Move to another conversation this project kept");
+            state.agent.sessions_button = Some(sessions_button.rect);
+            if sessions_button.clicked() {
+                state.agent.open_sessions();
+            }
+            if ui
+                .add(
+                    Button::new("New session")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Xs),
+                )
+                .on_hover_text("Forget the conversation this project kept and start a fresh one")
+                .clicked()
+            {
+                state.agent.new_session();
+            }
+            if ui
+                .add_enabled(
+                    !running,
+                    Button::new("Remember")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs),
+                )
+                .on_hover_text("Write this command into agents.toml")
+                .clicked()
+            {
+                state.agent.remember();
+            }
+            ui.separator();
+            if state.agent.connecting {
+                // The steps of a start, and a mark that moves: the step says what is happening,
+                // and the moving mark is the proof that it still is. A line that sits still
+                // while a real agent takes its time to answer looks like a hang.
+                let phase = state.agent.connecting_step();
+                let dots = match (ui.input(|input| input.time) * 2.0) as usize % 3 {
+                    0 => "\u{2026}",
+                    1 => "..",
+                    _ => ".",
+                };
+                let said = format!("{phase}{dots}");
+                if room_for(ui, &said) {
+                    ui.weak(said);
+                } else {
+                    under = Some(said);
+                }
             } else {
-                under = Some(said);
+                // The line of a turn in flight has to move, and to say the one thing the panel can see
+                // of a long silence: how long it has been. A row sitting at `answering…` while the agent
+                // is quiet for minutes is what a hang looks like, which is the whole complaint this
+                // answers. The repaint is asked for here too, where the line is drawn, so that a window
+                // too narrow for the facts row still counts.
+                let saying = state.agent.saying();
+                if state.agent.busy {
+                    ui.ctx().request_repaint_after(Duration::from_millis(200));
+                }
+                if room_for(ui, &saying) {
+                    ui.weak(saying);
+                } else {
+                    under = Some(saying);
+                }
             }
-        } else {
-            // The line of a turn in flight has to move, and to say the one thing the panel can see
-            // of a long silence: how long it has been. A row sitting at `answering…` while the agent
-            // is quiet for minutes is what a hang looks like, which is the whole complaint this
-            // answers. The repaint is asked for here too, where the line is drawn, so that a window
-            // too narrow for the facts row still counts.
-            let saying = state.agent.saying();
-            if state.agent.busy {
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
-            }
-            if room_for(ui, &saying) {
-                ui.weak(saying);
-            } else {
-                under = Some(saying);
-            }
-        }
+        });
     });
     if let Some(said) = under {
         // The full width of the panel and as many lines as the words need: a status that runs
@@ -1471,10 +1471,11 @@ fn header(ui: &mut Ui, state: &mut AppState) {
     // the project is and that files are worked on through it.
     // The row the agent is set up at comes back the moment it is no longer in hand: while it is
     // trying, the command is what is being tried, and it is not edited under the attempt's feet.
-    let in_hand = state.agent.in_hand();
-    if in_hand {
+    if state.agent.in_hand() {
+        ui.separator();
         return;
     }
+    let in_hand = state.agent.in_hand();
     ui.horizontal(|ui| {
         ui.label("Name");
         let name_width = (ui.available_width() * 0.3).max(60.0);
@@ -1497,6 +1498,7 @@ fn header(ui: &mut Ui, state: &mut AppState) {
         )
         .on_hover_text("The program that speaks ACP, with its arguments");
     });
+    ui.separator();
 }
 
 /// Everything said so far, the newest at the bottom.

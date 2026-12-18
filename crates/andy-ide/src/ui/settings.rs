@@ -272,7 +272,7 @@ fn view_section(ui: &mut egui::Ui, state: &mut AppState, ctx: &egui::Context) {
             .suffix(" px"),
         )
         .on_hover_text(
-            "The least height of the Agent panel's top band; a longer status keeps its room",
+            "The height of the Agent panel's top band; its controls are centred vertically",
         )
         .changed()
     {
@@ -293,7 +293,9 @@ fn view_section(ui: &mut egui::Ui, state: &mut AppState, ctx: &egui::Context) {
             .text("Git header height")
             .suffix(" px"),
         )
-        .on_hover_text("The least height of the Git panel's top band")
+        .on_hover_text(
+            "The height of the Git panel's top band; its controls are centred vertically",
+        )
         .changed()
     {
         state.config.git_header_height =

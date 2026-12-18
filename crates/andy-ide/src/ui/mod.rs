@@ -28,18 +28,30 @@ pub mod theme;
 pub mod titlebar;
 pub mod tree;
 
-/// Draws a panel's top band at least `height` points tall, then the rule that separates it from
-/// the rest of the panel. The content keeps its own height when it needs more than the setting:
-/// a long status or the Agent's setup rows are never clipped to fit a chosen number.
+/// Draws a panel's top band exactly `height` points tall and centres its content vertically.
+/// The band has its own clip: a control taller than a very short band is cut at both ends rather
+/// than spilling over the panels above or below it. The caller draws the rule under the band.
 pub(crate) fn top_band(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui)) {
-    let before = ui.cursor().top();
-    add_contents(ui);
-    let used = ui.cursor().top() - before;
-    let extra = (height - used).max(0.0);
-    if extra > 0.0 {
-        ui.add_space(extra);
-    }
-    ui.separator();
+    // Allocate the band without the item spacing after it: the chosen height is the whole band,
+    // and the content is centred in that full height.
+    let gap = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height.max(0.0)),
+        egui::Sense::hover(),
+    );
+    ui.spacing_mut().item_spacing.y = gap;
+    // The content is laid out in a room tall enough to centre it around the band, then clipped
+    // to the band: this keeps it centred even when the band is shorter than the controls.
+    let room = rect.height().max(256.0);
+    let frame = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), room));
+    let mut band = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(frame)
+            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+    );
+    band.set_clip_rect(rect);
+    add_contents(&mut band);
 }
 
 use egui::{Id, Ui, WidgetText};

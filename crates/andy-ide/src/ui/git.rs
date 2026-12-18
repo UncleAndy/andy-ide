@@ -45,7 +45,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
             .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
     );
     super::top_band(ui, header_height, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_centered(|ui| {
             branch_menu(ui, state, &mut asked);
             ui.separator();
             let total = state.git.changes.len();
@@ -80,6 +80,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
             }
         });
     });
+    ui.separator();
 
     // The diff of what is picked, under the list: one change, line by line, without leaving the
     // panel that lists it. A fresh one opens the pane by itself, because a diff that was asked

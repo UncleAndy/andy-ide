@@ -7297,6 +7297,30 @@ mod the_settings {
     }
 
     #[test]
+    fn the_git_header_band_takes_the_chosen_height_and_centres_its_row() {
+        let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+        gui.settle();
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num9);
+        gui.settle();
+
+        for height in [ide_core::HEADER_HEIGHT_MIN, 24, 48] {
+            gui.app_mut().state.config.git_header_height = height;
+            gui.settle();
+            let path = gui.app().dock.find_tab(&Tab::Git).expect("the Git tab");
+            let leaf = gui.app().dock.leaf(path.node_path()).expect("the Git leaf");
+            // The tab body keeps the window margin above the panel.
+            let top = leaf.viewport.top() + 6.0;
+            let row = gui.harness.get_by_label("Changes").rect();
+            let from_top = row.center().y - top;
+            assert!(
+                (from_top - f32::from(height) * 0.5).abs() < 0.51,
+                "a {height} point header puts its row at {from_top:.1}, not at the middle"
+            );
+        }
+    }
+
+    #[test]
     fn a_scale_change_does_not_push_the_dialog_off_the_window() {
         // The dialog asks the window for its room every frame, but the modal's area hands the content
         // the size it had on the frame before: a dialog that only said how small it may be kept the

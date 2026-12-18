@@ -93,7 +93,7 @@ pub const DEFAULT_TABS_HEIGHT: u8 = 24;
 /// The least and most a panel's top band may be asked to take, in points.
 pub const HEADER_HEIGHT_MIN: u8 = 13;
 pub const HEADER_HEIGHT_MAX: u8 = 64;
-/// The least height of a panel's top band when the settings say nothing.
+/// The height of a panel's top band when the settings say nothing.
 pub const DEFAULT_HEADER_HEIGHT: u8 = 24;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -107,9 +107,9 @@ pub struct Config {
     pub tab_width: u8,
     /// Height of the strip of panel tabs, in points.
     pub tabs_height: u8,
-    /// The least height of the top band of the Agent panel, in points.
+    /// The height of the top band of the Agent panel, in points.
     pub agent_header_height: u8,
-    /// The least height of the top band of the Git panel, in points.
+    /// The height of the top band of the Git panel, in points.
     pub git_header_height: u8,
     /// Whether an indent step is written with spaces; a tab otherwise.
     pub indent_with_spaces: bool,
