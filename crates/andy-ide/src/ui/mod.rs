@@ -134,15 +134,17 @@ pub enum Place {
 }
 
 impl Tab {
-    /// Every panel, in the order the View menu lists them.
-    pub const ALL: [Tab; 8] = [
+    /// Every panel the Panels menu offers.
+    ///
+    /// `History` is kept in the enum so a workspace saved by an older build still parses, but
+    /// the commits are read inside the Git panel now and History is not a panel of its own.
+    pub const ALL: [Tab; 7] = [
         Tab::Projects,
         Tab::Editor,
         Tab::Problems,
         Tab::Terminal,
         Tab::Git,
         Tab::Diff,
-        Tab::History,
         Tab::Agent,
     ];
 
@@ -220,7 +222,13 @@ impl TabViewer for Viewer<'_> {
             Tab::Projects => tree::panel(ui, self.state),
             Tab::Editor => editor::panel(ui, self.state),
             Tab::Problems => problems::panel(ui, self.state),
-            Tab::Terminal => self.state.terminal.show(ui),
+            Tab::Terminal => {
+                let height = f32::from(self.state.config.inner_tabs_height.clamp(
+                    ide_core::INNER_TABS_HEIGHT_MIN,
+                    ide_core::INNER_TABS_HEIGHT_MAX,
+                ));
+                self.state.terminal.show(ui, height);
+            }
             Tab::Git => git::panel(ui, self.state),
             Tab::Diff => diff::panel(ui, self.state),
             Tab::History => history::panel(ui, self.state),
@@ -275,6 +283,15 @@ mod tests {
         let config = tempfile::tempdir().unwrap();
         let state = AppState::with_config_dir(config.path().to_path_buf(), None, None);
         (config, state)
+    }
+
+    #[test]
+    fn history_is_not_one_of_the_panels_in_the_menu() {
+        // The commits live inside the Git panel; History stays in the enum only so an old
+        // workspace still parses, and no menu builds a line for it from `Tab::ALL`.
+        assert!(!Tab::ALL.contains(&Tab::History));
+        assert!(Tab::ALL.contains(&Tab::Git));
+        assert_eq!(Tab::of_slug("history"), None);
     }
 
     #[test]

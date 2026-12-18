@@ -33,35 +33,53 @@ pub fn strip(ui: &mut Ui, state: &mut AppState) {
         .collect();
 
     let active = state.tabs.active();
+    let header_height = f32::from(state.config.inner_tabs_height.clamp(
+        ide_core::INNER_TABS_HEIGHT_MIN,
+        ide_core::INNER_TABS_HEIGHT_MAX,
+    ));
     let mut activate = None;
     let mut close = None;
 
-    egui::ScrollArea::horizontal()
-        .id_salt("tab_strip")
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (index, name, dirty) in &entries {
-                    let title = if *dirty {
-                        format!("{name} •")
-                    } else {
-                        name.clone()
-                    };
-                    let response = ui
-                        .selectable_label(active == Some(*index), title)
-                        .on_hover_text(&tips[*index]);
-                    if response.clicked() {
-                        activate = Some(*index);
-                    }
-                    if response.middle_clicked() {
-                        close = Some(*index);
-                    }
-                    if ui.small_button("x").on_hover_text("close").clicked() {
-                        close = Some(*index);
-                    }
-                    ui.add_space(2.0);
-                }
-            });
+    crate::ui::top_band(ui, header_height, |ui| {
+        ui.horizontal_centered(|ui| {
+            egui::ScrollArea::horizontal()
+                .id_salt("tab_strip")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        for (index, name, dirty) in &entries {
+                            let title = if *dirty {
+                                format!("{name} •")
+                            } else {
+                                name.clone()
+                            };
+                            let here = active == Some(*index);
+                            let label = if here {
+                                egui::RichText::new(title).strong()
+                            } else {
+                                egui::RichText::new(title)
+                            };
+                            let mut tab = egui::Button::selectable(here, label);
+                            if here {
+                                tab = tab.fill(ui.visuals().selection.bg_fill);
+                            }
+                            let response = ui.add(tab).on_hover_text(&tips[*index]);
+                            if response.clicked() {
+                                activate = Some(*index);
+                            }
+                            if response.middle_clicked() {
+                                close = Some(*index);
+                            }
+                            if ui.small_button("x").on_hover_text("close").clicked() {
+                                close = Some(*index);
+                            }
+                            ui.add_space(2.0);
+                        }
+                    });
+                });
         });
+    });
+    ui.add_space(6.0);
 
     if let Some(index) = activate {
         // Arriving at a tab is arriving at the caret.

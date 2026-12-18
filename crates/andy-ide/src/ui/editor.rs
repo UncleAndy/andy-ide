@@ -19,7 +19,6 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     // or so, and a person who has to wait that out on their first hint has waited for nothing.
     state.warm_the_server();
     tabs::strip(ui, state);
-    ui.separator();
 
     let Some(_) = state.tabs.active() else {
         ui.centered_and_justified(|ui| {

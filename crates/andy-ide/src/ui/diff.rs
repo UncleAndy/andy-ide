@@ -38,16 +38,24 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
+    let header_height = f32::from(
+        state
+            .config
+            .header_height
+            .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
+    );
     let mut picked = None;
     if let Some(diff) = &state.git.diff {
-        ui.horizontal(|ui| {
-            ui.strong(diff.title.clone());
-            if !diff.note.is_empty() {
-                ui.separator();
-                ui.weak(diff.note.clone());
-            }
+        crate::ui::top_band(ui, header_height, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.strong(diff.title.clone());
+                if !diff.note.is_empty() {
+                    ui.separator();
+                    ui.weak(diff.note.clone());
+                }
+            });
         });
-        ui.separator();
+        ui.add_space(6.0);
 
         if diff.files.is_empty() {
             if diff.text.is_empty() {

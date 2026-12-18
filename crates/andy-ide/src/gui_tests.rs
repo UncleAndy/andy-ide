@@ -7249,28 +7249,34 @@ mod the_settings {
         gui.settle();
         gui.settle();
         assert_eq!(
-            gui.app().state.config.agent_header_height,
+            gui.app().state.config.header_height,
             ide_core::DEFAULT_HEADER_HEIGHT,
-            "the Agent header starts with a height that is not the default"
+            "the panel header starts with a height that is not the default"
         );
         assert_eq!(
-            gui.app().state.config.git_header_height,
-            ide_core::DEFAULT_HEADER_HEIGHT,
-            "the Git header starts with a height that is not the default"
+            gui.app().state.config.inner_tabs_height,
+            ide_core::DEFAULT_INNER_TABS_HEIGHT,
+            "the inner tabs block starts with a height that is not the default"
         );
 
-        for (label, read, field) in [
+        for (label, read, field, default, min, max) in [
             (
-                "Agent header height",
-                (|state: &crate::state::AppState| state.config.agent_header_height)
+                "Panel header height",
+                (|state: &crate::state::AppState| state.config.header_height)
                     as fn(&crate::state::AppState) -> u8,
-                "agent_header_height",
+                "header_height",
+                ide_core::DEFAULT_HEADER_HEIGHT,
+                ide_core::HEADER_HEIGHT_MIN,
+                ide_core::HEADER_HEIGHT_MAX,
             ),
             (
-                "Git header height",
-                (|state: &crate::state::AppState| state.config.git_header_height)
+                "Inner tabs height",
+                (|state: &crate::state::AppState| state.config.inner_tabs_height)
                     as fn(&crate::state::AppState) -> u8,
-                "git_header_height",
+                "inner_tabs_height",
+                ide_core::DEFAULT_INNER_TABS_HEIGHT,
+                ide_core::INNER_TABS_HEIGHT_MIN,
+                ide_core::INNER_TABS_HEIGHT_MAX,
             ),
         ] {
             let slider = gui
@@ -7280,12 +7286,11 @@ mod the_settings {
             gui.settle();
             let chosen = read(&gui.app().state);
             assert!(
-                (ide_core::HEADER_HEIGHT_MIN..=ide_core::HEADER_HEIGHT_MAX).contains(&chosen),
+                (min..=max).contains(&chosen),
                 "{label} set a value outside the range: {chosen}"
             );
             assert_ne!(
-                chosen,
-                ide_core::DEFAULT_HEADER_HEIGHT,
+                chosen, default,
                 "the press on {label} did not move its value"
             );
             assert!(
@@ -7297,6 +7302,106 @@ mod the_settings {
     }
 
     #[test]
+    fn every_panel_header_uses_the_one_height_and_centres_its_row() {
+        let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+        gui.settle();
+
+        for height in [ide_core::HEADER_HEIGHT_MIN, 24, 48] {
+            gui.app_mut().state.config.header_height = height;
+            gui.settle();
+            for (tab, label) in [
+                (Tab::Projects, "hidden files"),
+                (Tab::Problems, "0 problems"),
+            ] {
+                let path = gui
+                    .app()
+                    .dock
+                    .find_tab(&tab)
+                    .unwrap_or_else(|| panic!("the {} tab", tab.title()));
+                let leaf = gui.app().dock.leaf(path.node_path()).expect("the leaf");
+                // The tab body keeps the window margin above the panel.
+                let top = leaf.viewport.top() + 6.0;
+                let row = gui.harness.get_by_label(label).rect();
+                let from_top = row.center().y - top;
+                assert!(
+                    (from_top - f32::from(height) * 0.5).abs() < 0.51,
+                    "a {height} point header puts {} at {from_top:.1}, not at the middle",
+                    tab.title()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_inner_tabs_block_takes_the_chosen_height_and_centres_its_tabs() {
+        let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+        gui.settle();
+
+        for height in [ide_core::INNER_TABS_HEIGHT_MIN, 24, 48] {
+            gui.app_mut().state.config.inner_tabs_height = height;
+            gui.settle();
+            let path = gui
+                .app()
+                .dock
+                .find_tab(&Tab::Editor)
+                .expect("the Editor tab");
+            let leaf = gui
+                .app()
+                .dock
+                .leaf(path.node_path())
+                .expect("the Editor leaf");
+            let top = leaf.viewport.top() + 6.0;
+            let tab = gui
+                .harness
+                .query_all_by_label("a.rs")
+                .map(|node| node.rect())
+                .find(|rect| leaf.viewport.contains(rect.center()))
+                .expect("the editor's tab is not on screen");
+            let from_top = tab.center().y - top;
+            assert!(
+                (from_top - f32::from(height) * 0.5).abs() < 0.51,
+                "a {height} point inner tab block puts the tab at {from_top:.1}, not at the middle"
+            );
+        }
+    }
+
+    #[test]
+    fn the_terminal_inner_tabs_use_the_same_height_block() {
+        let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+        gui.settle();
+        let path = gui
+            .app_mut()
+            .dock
+            .find_tab(&Tab::Terminal)
+            .expect("the Terminal tab");
+        gui.app_mut().dock.set_active_tab(path).unwrap();
+        gui.settle();
+
+        for height in [ide_core::INNER_TABS_HEIGHT_MIN, 24, 48] {
+            gui.app_mut().state.config.inner_tabs_height = height;
+            gui.settle();
+            let path = gui
+                .app()
+                .dock
+                .find_tab(&Tab::Terminal)
+                .expect("the Terminal tab");
+            let leaf = gui
+                .app()
+                .dock
+                .leaf(path.node_path())
+                .expect("the Terminal leaf");
+            let top = leaf.viewport.top() + 6.0;
+            let tab = gui.harness.get_by_label("Terminal 1").rect();
+            let from_top = tab.center().y - top;
+            assert!(
+                (from_top - f32::from(height) * 0.5).abs() < 0.51,
+                "a {height} point inner tab block puts the terminal tab at {from_top:.1}, not at the middle"
+            );
+        }
+        gui.app_mut().state.terminal.restart();
+    }
+
+    #[test]
     fn the_git_header_band_takes_the_chosen_height_and_centres_its_row() {
         let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
         gui.settle();
@@ -7305,7 +7410,7 @@ mod the_settings {
         gui.settle();
 
         for height in [ide_core::HEADER_HEIGHT_MIN, 24, 48] {
-            gui.app_mut().state.config.git_header_height = height;
+            gui.app_mut().state.config.header_height = height;
             gui.settle();
             let path = gui.app().dock.find_tab(&Tab::Git).expect("the Git tab");
             let leaf = gui.app().dock.leaf(path.node_path()).expect("the Git leaf");

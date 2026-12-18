@@ -218,6 +218,11 @@ fn complete(dock: &mut DockState<Tab>, hidden: &[Tab]) {
             dock.remove_tab(path);
         }
     }
+    // The History panel was retired when its commits began to live inside Git; an old workspace
+    // that still carries the tab drops it instead of bringing it back as a panel with no menu line.
+    if let Some(path) = dock.find_tab(&Tab::History) {
+        dock.remove_tab(path);
+    }
     for tab in Tab::ALL {
         if hidden.contains(&tab) || dock.find_tab(&tab).is_some() {
             continue;

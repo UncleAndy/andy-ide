@@ -843,38 +843,42 @@ impl Terminal {
     /// Returns whether the session in front was changed: the keys of the window belong to whichever
     /// session a person has just picked, and the press that picked it landed on the strip — outside
     /// the canvas — which is what the canvas reads as "the keys are not mine".
-    fn session_strip(&mut self, ui: &mut Ui) -> bool {
+    fn session_strip(&mut self, ui: &mut Ui, header_height: f32) -> bool {
         let mut choose = None;
         let mut close = None;
         let mut open = false;
-        ui.horizontal(|ui| {
-            for (index, pane) in self.panes.iter().enumerate() {
-                let title = egui::RichText::new(tab_label(&pane.title, pane.view)).monospace();
-                let title = if index == self.active {
-                    title.strong()
-                } else {
-                    title
-                };
-                if ui.selectable_label(index == self.active, title).clicked() {
-                    choose = Some(index);
+        crate::ui::top_band(ui, header_height, |ui| {
+            ui.horizontal_centered(|ui| {
+                for (index, pane) in self.panes.iter().enumerate() {
+                    let title = egui::RichText::new(tab_label(&pane.title, pane.view)).monospace();
+                    let here = index == self.active;
+                    let title = if here { title.strong() } else { title };
+                    let mut tab = egui::Button::selectable(here, title);
+                    if here {
+                        tab = tab.fill(ui.visuals().selection.bg_fill);
+                    }
+                    if ui.add(tab).clicked() {
+                        choose = Some(index);
+                    }
+                    if ui
+                        .add(egui::Button::new("×").small().frame(false))
+                        .on_hover_text("close this session")
+                        .clicked()
+                    {
+                        close = Some(index);
+                    }
+                    ui.separator();
                 }
                 if ui
-                    .add(egui::Button::new("×").small().frame(false))
-                    .on_hover_text("close this session")
+                    .add(egui::Button::new("+").small())
+                    .on_hover_text("open another session")
                     .clicked()
                 {
-                    close = Some(index);
+                    open = true;
                 }
-                ui.separator();
-            }
-            if ui
-                .add(egui::Button::new("+").small())
-                .on_hover_text("open another session")
-                .clicked()
-            {
-                open = true;
-            }
+            });
         });
+        ui.add_space(6.0);
         let mut switched = false;
         if let Some(index) = choose {
             self.active = index;
@@ -892,9 +896,9 @@ impl Terminal {
     }
 
     /// Draws the screen and lets the user type into it.
-    pub fn show(&mut self, ui: &mut Ui) {
+    pub fn show(&mut self, ui: &mut Ui, inner_tabs_height: f32) {
         self.shown = true;
-        let switched = self.session_strip(ui);
+        let switched = self.session_strip(ui, inner_tabs_height);
         let width = ui.available_width();
         let height = ui.available_height();
         let font = egui::FontId::monospace(13.0);

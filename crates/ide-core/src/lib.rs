@@ -14,7 +14,8 @@ pub mod watch;
 pub mod workspace;
 
 pub use config::{
-    Config, DEFAULT_HEADER_HEIGHT, DEFAULT_TABS_HEIGHT, HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN,
+    Config, DEFAULT_HEADER_HEIGHT, DEFAULT_INNER_TABS_HEIGHT, DEFAULT_TABS_HEIGHT,
+    HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, INNER_TABS_HEIGHT_MAX, INNER_TABS_HEIGHT_MIN,
     ServerSetting, TABS_HEIGHT_MAX, TABS_HEIGHT_MIN, Theme, ThemePalette,
 };
 pub use launch::{Answer, How as LaunchKind, decide as decide_launch, house};

@@ -1321,7 +1321,7 @@ fn header(ui: &mut Ui, state: &mut AppState) {
     let header_height = f32::from(
         state
             .config
-            .agent_header_height
+            .header_height
             .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
     );
     // A status that does not fit the row is drawn under it, on as many lines as it needs. The

@@ -13,17 +13,25 @@ use crate::state::{Action, AppState, NamingKind, Prompt};
 
 /// Draws the panel: a hidden-files switch, a menu for the root, and the tree itself.
 pub fn panel(ui: &mut Ui, state: &mut AppState) {
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut state.tree.show_hidden, "hidden files");
-        // The root has no row of its own, and a project with nowhere to make a file would make a
-        // person open a terminal for the first thing they do in a project.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button("New", |ui| new_things(ui, state, Path::new("")))
-                .response
-                .on_hover_text("A new file or folder in the project");
+    let header_height = f32::from(
+        state
+            .config
+            .header_height
+            .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
+    );
+    crate::ui::top_band(ui, header_height, |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.checkbox(&mut state.tree.show_hidden, "hidden files");
+            // The root has no row of its own, and a project with nowhere to make a file would make a
+            // person open a terminal for the first thing they do in a project.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button("New", |ui| new_things(ui, state, Path::new("")))
+                    .response
+                    .on_hover_text("A new file or folder in the project");
+            });
         });
     });
-    ui.separator();
+    ui.add_space(6.0);
 
     let Some(project) = state.project.clone() else {
         ui.weak("No project open. Start with --project <path>.");

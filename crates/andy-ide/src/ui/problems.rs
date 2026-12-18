@@ -7,18 +7,26 @@ use crate::state::{Action, AppState, display_name};
 
 pub fn panel(ui: &mut Ui, state: &mut AppState) {
     let total: usize = state.diagnostics.values().map(Vec::len).sum();
+    let header_height = f32::from(
+        state
+            .config
+            .header_height
+            .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
+    );
 
-    ui.horizontal(|ui| {
-        ui.strong(format!(
-            "{total} {}",
-            if total == 1 { "problem" } else { "problems" }
-        ));
-        if !state.lsp_status.is_empty() {
-            ui.separator();
-            ui.weak(state.lsp_status.clone());
-        }
+    crate::ui::top_band(ui, header_height, |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.strong(format!(
+                "{total} {}",
+                if total == 1 { "problem" } else { "problems" }
+            ));
+            if !state.lsp_status.is_empty() {
+                ui.separator();
+                ui.weak(state.lsp_status.clone());
+            }
+        });
     });
-    ui.separator();
+    ui.add_space(6.0);
 
     if total == 0 {
         ui.add_space(6.0);

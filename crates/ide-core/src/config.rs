@@ -95,6 +95,11 @@ pub const HEADER_HEIGHT_MIN: u8 = 13;
 pub const HEADER_HEIGHT_MAX: u8 = 64;
 /// The height of a panel's top band when the settings say nothing.
 pub const DEFAULT_HEADER_HEIGHT: u8 = 24;
+/// The least and most the inner tab block may be asked to take, in points.
+pub const INNER_TABS_HEIGHT_MIN: u8 = 13;
+pub const INNER_TABS_HEIGHT_MAX: u8 = 64;
+/// The height of the inner tabs block when the settings say nothing.
+pub const DEFAULT_INNER_TABS_HEIGHT: u8 = 24;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -107,10 +112,10 @@ pub struct Config {
     pub tab_width: u8,
     /// Height of the strip of panel tabs, in points.
     pub tabs_height: u8,
-    /// The height of the top band of the Agent panel, in points.
-    pub agent_header_height: u8,
-    /// The height of the top band of the Git panel, in points.
-    pub git_header_height: u8,
+    /// The height of every panel's top information/action band, in points.
+    pub header_height: u8,
+    /// The height of the Editor and Terminal inner tabs block, in points.
+    pub inner_tabs_height: u8,
     /// Whether an indent step is written with spaces; a tab otherwise.
     pub indent_with_spaces: bool,
     pub show_hidden: bool,
@@ -147,8 +152,8 @@ impl Default for Config {
             font_size: 14.0,
             tab_width: 4,
             tabs_height: DEFAULT_TABS_HEIGHT,
-            agent_header_height: DEFAULT_HEADER_HEIGHT,
-            git_header_height: DEFAULT_HEADER_HEIGHT,
+            header_height: DEFAULT_HEADER_HEIGHT,
+            inner_tabs_height: DEFAULT_INNER_TABS_HEIGHT,
             indent_with_spaces: true,
             show_hidden: false,
             trim_trailing_whitespace: false,
@@ -174,12 +179,12 @@ impl Config {
         match toml::from_str::<Config>(&text) {
             Ok(mut config) => {
                 config.tabs_height = config.tabs_height.clamp(TABS_HEIGHT_MIN, TABS_HEIGHT_MAX);
-                config.agent_header_height = config
-                    .agent_header_height
+                config.header_height = config
+                    .header_height
                     .clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX);
-                config.git_header_height = config
-                    .git_header_height
-                    .clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX);
+                config.inner_tabs_height = config
+                    .inner_tabs_height
+                    .clamp(INNER_TABS_HEIGHT_MIN, INNER_TABS_HEIGHT_MAX);
                 config
             }
             Err(error) => {
@@ -197,5 +202,34 @@ impl Config {
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self)?;
         write_atomic(path, text.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shared_heights_have_defaults_and_are_clamped_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let config = Config::default();
+        assert_eq!(config.header_height, DEFAULT_HEADER_HEIGHT);
+        assert_eq!(config.inner_tabs_height, DEFAULT_INNER_TABS_HEIGHT);
+
+        std::fs::write(&path, "header_height = 2\ninner_tabs_height = 200\n").unwrap();
+        let loaded = Config::load_or_default(&path);
+        assert_eq!(loaded.header_height, HEADER_HEIGHT_MIN);
+        assert_eq!(loaded.inner_tabs_height, INNER_TABS_HEIGHT_MAX);
+
+        let changed = Config {
+            header_height: 37,
+            inner_tabs_height: 44,
+            ..Config::default()
+        };
+        changed.save(&path).unwrap();
+        let again = Config::load_or_default(&path);
+        assert_eq!(again.header_height, 37);
+        assert_eq!(again.inner_tabs_height, 44);
     }
 }

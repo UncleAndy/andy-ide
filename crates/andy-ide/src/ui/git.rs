@@ -41,7 +41,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     let header_height = f32::from(
         state
             .config
-            .git_header_height
+            .header_height
             .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
     );
     super::top_band(ui, header_height, |ui| {
