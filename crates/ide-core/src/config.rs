@@ -35,10 +35,16 @@ pub enum EditorTheme {
     SolarizedDark,
     SolarizedLight,
     GithubDark,
+    Borland,
+    Cobalt,
+    Cobalt2,
+    NightOwl,
+    TokyoNight,
+    Nord,
 }
 
 impl EditorTheme {
-    pub const ALL: [EditorTheme; 9] = [
+    pub const ALL: [EditorTheme; 15] = [
         EditorTheme::Auto,
         EditorTheme::Dark,
         EditorTheme::Light,
@@ -48,6 +54,12 @@ impl EditorTheme {
         EditorTheme::SolarizedDark,
         EditorTheme::SolarizedLight,
         EditorTheme::GithubDark,
+        EditorTheme::Borland,
+        EditorTheme::Cobalt,
+        EditorTheme::Cobalt2,
+        EditorTheme::NightOwl,
+        EditorTheme::TokyoNight,
+        EditorTheme::Nord,
     ];
 
     pub fn title(self) -> &'static str {
@@ -61,6 +73,12 @@ impl EditorTheme {
             EditorTheme::SolarizedDark => "Solarized Dark",
             EditorTheme::SolarizedLight => "Solarized Light",
             EditorTheme::GithubDark => "GitHub Dark",
+            EditorTheme::Borland => "Borland",
+            EditorTheme::Cobalt => "Cobalt",
+            EditorTheme::Cobalt2 => "Cobalt2",
+            EditorTheme::NightOwl => "Night Owl",
+            EditorTheme::TokyoNight => "Tokyo Night",
+            EditorTheme::Nord => "Nord",
         }
     }
 
@@ -340,7 +358,7 @@ mod editor_settings_tests {
         assert_eq!(config.editor_theme, EditorTheme::Auto);
         assert_eq!(config.editor_font, EditorFont::Hack);
         assert_eq!(config.editor_font_size, DEFAULT_EDITOR_FONT_SIZE);
-        assert_eq!(EditorTheme::ALL.len(), 9);
+        assert_eq!(EditorTheme::ALL.len(), 15);
         assert_eq!(EditorFont::ALL.len(), 3);
     }
 

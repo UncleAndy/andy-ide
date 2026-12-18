@@ -10,9 +10,11 @@
 > этой доработки. Подготовка 0.5.1 остановлена, release notes и `RELEASE-COMMANDS.md` ещё не
 > обновлены.
 >
-> **Уточнение при реализации:** владелец попросил больше 5 встроенных тем — добавлены 8 именованных
-> схем (`Dark`, `Light`, `Monokai`, `Dracula`, `One Dark`, `Solarized Dark`, `Solarized Light`,
-> `GitHub Dark`) и `Auto` поверх них. Тест: 760 passed, 0 failed, 1 ignored в `andy-ide`.
+> **Уточнение при реализации:** владелец попросил больше 5 встроенных тем, затем отдельно добавил
+> `Borland`, `Cobalt`, `Cobalt2`, `Night Owl`, `Tokyo Night` и `Nord` (`Solarized Dark` уже была).
+> Итого 14 именованных схем и `Auto` поверх них: `Dark`, `Light`, `Monokai`, `Dracula`,
+> `One Dark`, `Solarized Dark`, `Solarized Light`, `GitHub Dark`, `Borland`, `Cobalt`, `Cobalt2`,
+> `Night Owl`, `Tokyo Night`, `Nord`. Тест: 760 passed, 0 failed, 1 ignored в `andy-ide`.
 
 **Цель:** сделать цветовую схему редактора и шрифт редактора отдельными настройками, которые
 меняются независимо от темы/палитры остального интерфейса и от глобального масштаба окна, и
