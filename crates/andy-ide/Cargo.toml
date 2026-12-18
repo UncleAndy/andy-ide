@@ -28,7 +28,7 @@ shadcn-egui = "=0.10.1"
 # The shadcn theme installer wraps a base font set; keep the window's existing
 # Ubuntu-Light body face in front of shadcn's type scale and Inter fallback.
 epaint_default_fonts = "=0.38.1"
-egui_dock = { version = "0.23.0", features = ["serde"] }
+egui_stack = { version = "0.33.0", features = ["serde"] }
 egui_commonmark = { version = "0.27.0", default-features = false }
 # The Markdown parser behind the renderer, used directly for tables: the renderer
 # draws a cell in a container that does not wrap.

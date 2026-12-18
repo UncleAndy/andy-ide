@@ -118,7 +118,7 @@ impl Settings {
 
 /// Draws the dialog, if it is open. `dock` is here because a panel's visibility is the dock's, not
 /// the state's.
-pub fn show(ctx: &egui::Context, state: &mut AppState, dock: &mut egui_dock::DockState<Tab>) {
+pub fn show(ctx: &egui::Context, state: &mut AppState, dock: &mut egui_stack::DockState<Tab>) {
     if !state.settings.open {
         return;
     }
@@ -341,7 +341,7 @@ fn editor_section(ui: &mut egui::Ui, state: &mut AppState) {
 }
 
 /// What the project remembers of the window: the panels, and how the tree and the preview behave.
-fn panels_section(ui: &mut egui::Ui, state: &mut AppState, dock: &mut egui_dock::DockState<Tab>) {
+fn panels_section(ui: &mut egui::Ui, state: &mut AppState, dock: &mut egui_stack::DockState<Tab>) {
     ui.horizontal(|ui| {
         ui.label("Panels on screen, in this project");
         // The way back stands at the top of the list, where it is seen before a person has unticked

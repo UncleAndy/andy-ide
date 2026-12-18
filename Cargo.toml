@@ -19,10 +19,6 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 repository = "https://github.com/UncleAndy/andy-ide"
 
-[patch.crates-io]
-# Keep the dock hitboxes unchanged, but use compact glyph geometry for the tab close and collapse controls.
-egui_dock = { path = "vendor/egui_dock" }
-
 [workspace.dependencies]
 anyhow = "1"
 thiserror = "2"

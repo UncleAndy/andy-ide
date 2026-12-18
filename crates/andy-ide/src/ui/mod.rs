@@ -29,7 +29,7 @@ pub mod titlebar;
 pub mod tree;
 
 use egui::{Id, Ui, WidgetText};
-use egui_dock::TabViewer;
+use egui_stack::TabViewer;
 
 use crate::state::AppState;
 
@@ -223,16 +223,16 @@ impl TabViewer for Viewer<'_> {
     /// The cross, or the menu, asks for the panel to be put away. The dock is left to do the
     /// removing — it knows how a leaf that empties out is tidied — and the panel is written down
     /// as put away, which is what brings it back from the View menu and from the next launch.
-    fn on_close(&mut self, tab: &mut Tab) -> egui_dock::widgets::tab_viewer::OnCloseResponse {
+    fn on_close(&mut self, tab: &mut Tab) -> egui_stack::widgets::tab_viewer::OnCloseResponse {
         self.state.put_away(*tab);
-        egui_dock::widgets::tab_viewer::OnCloseResponse::Close
+        egui_stack::widgets::tab_viewer::OnCloseResponse::Close
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_dock::TabViewer;
+    use egui_stack::TabViewer;
 
     fn state() -> (tempfile::TempDir, AppState) {
         let config = tempfile::tempdir().unwrap();
@@ -262,7 +262,7 @@ mod tests {
         assert!(
             matches!(
                 answer,
-                egui_dock::widgets::tab_viewer::OnCloseResponse::Close
+                egui_stack::widgets::tab_viewer::OnCloseResponse::Close
             ),
             "the dock was told to keep a panel the person put away"
         );

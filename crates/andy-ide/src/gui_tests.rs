@@ -4271,7 +4271,7 @@ mod the_terminal_keys {
 mod the_bottom_strip_tabs {
     use super::*;
 
-    fn terminal_path(gui: &Gui) -> egui_dock::TabPath {
+    fn terminal_path(gui: &Gui) -> egui_stack::TabPath {
         gui.app()
             .dock
             .find_tab(&crate::ui::Tab::Terminal)
@@ -5483,7 +5483,7 @@ mod the_panels {
     /// before it.
     fn put_away_with_the_cross(gui: &mut Gui, tab: Tab) {
         gui.settle();
-        let id = egui::Id::unique("egui_dock::DockArea");
+        let id = egui::Id::unique("egui_stack::DockArea");
         let mut found = None;
         for (surface_index, surface) in gui.app().dock.iter_surfaces_indexed() {
             for ((node_index, tab_index), there) in surface.iter_all_tabs() {
@@ -5635,7 +5635,7 @@ mod the_panels {
                 "the drag would prove nothing"
             );
             app.dock
-                .move_tab(git, (projects_path, egui_dock::TabInsert::Append));
+                .move_tab(git, (projects_path, egui_stack::TabInsert::Append));
             harness.run();
             let app = harness.state_mut();
             moved = app
@@ -7867,7 +7867,7 @@ mod the_project_tree {
         };
         gui.app_mut().dock.move_tab(
             from,
-            egui_dock::TabDestination::Node(to, egui_dock::TabInsert::Append),
+            egui_stack::TabDestination::Node(to, egui_stack::TabInsert::Append),
         );
         gui.settle();
     }
@@ -7883,7 +7883,7 @@ mod the_project_tree {
     }
 
     /// The leaf a panel stands in, as the dock numbers it.
-    fn leaf_of(gui: &mut Gui, tab: Tab) -> Option<egui_dock::NodePath> {
+    fn leaf_of(gui: &mut Gui, tab: Tab) -> Option<egui_stack::NodePath> {
         gui.app_mut()
             .dock
             .find_tab(&tab)
@@ -8687,7 +8687,7 @@ mod the_agent_panel {
             .node_path();
         gui.app_mut()
             .dock
-            .move_tab(agent_tab, (editor_path, egui_dock::TabInsert::Append));
+            .move_tab(agent_tab, (editor_path, egui_stack::TabInsert::Append));
         let editor_tab = gui
             .app_mut()
             .dock

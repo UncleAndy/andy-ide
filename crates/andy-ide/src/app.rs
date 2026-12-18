@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use egui::{Key, KeyboardShortcut, Modifiers};
-use egui_dock::{DockArea, DockState, Node, NodePath, Split, TabInsert, TabPath};
+use egui_stack::{DockArea, DockState, Node, NodePath, Split, TabInsert, TabPath};
 
 use crate::agent::Line;
 use crate::images::HEIGHT_CAP;
@@ -184,16 +184,18 @@ const PUT_AWAY_AT_START: [Tab; 2] = [Tab::Diff, Tab::History];
 /// `Split::Below` the new panel goes bottom, so the fraction is the editor's share.
 fn default_layout() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Editor]);
+    // The shares keep the dividers where the previous dock drew them: egui_stack lays out
+    // its shares differently from egui_dock 0.23, so the old 0.22 and 0.72 moved them.
     dock.split(
         NodePath::MAIN_ROOT,
         Split::Left,
-        0.22,
+        0.2235,
         Node::leaf(Tab::Projects),
     );
     dock.split(
         NodePath::MAIN_ROOT,
         Split::Below,
-        0.72,
+        0.669,
         Node::leaf(Tab::Problems),
     );
     dock
@@ -431,7 +433,7 @@ impl App {
                 state: &mut self.state,
             };
             // The body of a tab keeps four points of margin on every side of its own
-            // (`egui_dock::TabBodyStyle`, `Margin::same(4)`), and at the bottom that margin is blank
+            // (`egui_stack::TabBodyStyle`, `Margin::same(4)`), and at the bottom that margin is blank
             // space under the last row of a panel — between the row of facts and the edge a person
             // sees as the panel's end. The sides and the top keep theirs: there the margin is what
             // holds the text off the border.
@@ -1254,23 +1256,30 @@ pub(crate) fn make_room_for_a_picture(dock: &mut DockState<Tab>, state: &AppStat
     // whatever the frame, so the layout settles instead of chasing itself.
     let chrome = leaf_rect.height() - shown;
     let needed = chrome + room_for_a_picture;
-    let Some(parent) = node_path.node.parent() else {
+    let Some(parent) = dock[node_path.surface].parent(node_path.node) else {
         return;
     };
-    let Node::Vertical(split) = &mut dock[NodePath::new(node_path.surface, parent)] else {
+    let Node::Linear(linear) = &mut dock[NodePath::new(node_path.surface, parent)] else {
         return;
     };
-    if split.rect.height() <= 0.0 {
+    if linear.dir != egui_stack::LinearDir::Vertical || linear.rect.height() <= 0.0 {
         return;
     }
-    // The fraction is the share the second child gets, so which child the leaf is decides the
-    // side: told by which edge the leaf shares with the split, never by where its middle falls,
-    // because a leaf that is nearly the whole split has its middle on both sides of that.
-    let first = (leaf_rect.top() - split.rect.top()).abs() < 0.5;
-    let room = (needed / split.rect.height()).clamp(0.05, 0.85);
-    let fraction = if first { room } else { 1.0 - room };
-    if (fraction - split.fraction).abs() > 0.001 {
-        split.fraction = fraction;
+    let Some(index) = linear.position(node_path.node) else {
+        return;
+    };
+    // The leaf's new share of the parent, leaving the siblings' relative proportions alone.
+    // The old binary split had one fraction; this row or column may hold more than two children.
+    let room = (needed / linear.rect.height()).clamp(0.05, 0.85);
+    if (room - linear.fraction(index)).abs() > 0.001 {
+        let shares = linear.shares().to_vec();
+        let total: f32 = shares.iter().sum();
+        let others = total - shares[index];
+        if others > 0.0 && others.is_finite() {
+            let mut next = shares;
+            next[index] = others * room / (1.0 - room);
+            linear.set_shares(next);
+        }
     }
 }
 
@@ -1989,7 +1998,7 @@ mod layout_persistence_tests {
         let projects_path = projects.node_path();
         let problems = app.dock.find_tab(&Tab::Problems).expect("the problems tab");
         app.dock
-            .move_tab(problems, (projects_path, egui_dock::TabInsert::Append));
+            .move_tab(problems, (projects_path, egui_stack::TabInsert::Append));
         let stored_node = app
             .dock
             .find_tab(&Tab::Problems)
@@ -5658,7 +5667,7 @@ mod the_terminal {
 mod the_bottom_strip {
     use super::*;
 
-    fn active_tab_in(dock: &DockState<Tab>, path: egui_dock::TabPath) -> Option<Tab> {
+    fn active_tab_in(dock: &DockState<Tab>, path: egui_stack::TabPath) -> Option<Tab> {
         let leaf = dock.leaf(path.node_path()).ok()?;
         leaf.tabs().get(path.tab.0).copied()
     }

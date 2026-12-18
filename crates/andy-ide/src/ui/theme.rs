@@ -303,13 +303,17 @@ pub fn tab_bar_fill_of(theme: Theme, choice: PaletteChoice) -> Color32 {
 /// The look of the dock: the tab bar, the tabs and the body under them, taken from
 /// the shadcn tokens so the dock follows the same palette as the panels beside it.
 #[cfg(test)]
-pub fn dock_style(style: &egui::Style, theme: Theme) -> egui_dock::Style {
+pub fn dock_style(style: &egui::Style, theme: Theme) -> egui_stack::Style {
     dock_style_of(style, theme, PaletteChoice::Agent)
 }
 
-pub fn dock_style_of(style: &egui::Style, theme: Theme, choice: PaletteChoice) -> egui_dock::Style {
+pub fn dock_style_of(
+    style: &egui::Style,
+    theme: Theme,
+    choice: PaletteChoice,
+) -> egui_stack::Style {
     let palette = palette_of(theme, choice);
-    let mut dock = egui_dock::Style::from_egui(style);
+    let mut dock = egui_stack::Style::from_egui(style);
     dock.tab_bar.bg_fill = tab_bar_fill_of(theme, choice);
     dock.tab_bar.hline_color = palette.border;
     dock.tab.tab_body.bg_fill = palette.background;
@@ -533,7 +537,7 @@ mod tests {
 
     #[test]
     fn the_tabs_stand_on_the_colour_of_the_panels() {
-        // egui_dock paints the tab bar in the colour of a text field, so the space beside the tabs
+        // egui_stack paints the tab bar in the colour of a text field, so the space beside the tabs
         // was the brightest thing in a light window and a field's grey in a dark one. The strip is
         // the colour of the panels in both themes now, the tab in front is the colour of the page it
         // opens, and a tab that is not in front sits a shade off the strip.

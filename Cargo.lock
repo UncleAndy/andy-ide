@@ -252,8 +252,8 @@ dependencies = [
  "eframe",
  "egui",
  "egui_commonmark",
- "egui_dock",
  "egui_kittest",
+ "egui_stack",
  "epaint_default_fonts",
  "ide-agents",
  "ide-buffer",
@@ -1293,17 +1293,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "egui_dock"
-version = "0.23.0"
-dependencies = [
- "duplicate",
- "egui",
- "paste",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "egui_extras"
 version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1342,6 +1331,19 @@ dependencies = [
  "log",
  "serde",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "egui_stack"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04510c81b2582d140af8805c15ec520050400d157050ea79313e22cf7b8cb9fe"
+dependencies = [
+ "duplicate",
+ "egui",
+ "paste",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
