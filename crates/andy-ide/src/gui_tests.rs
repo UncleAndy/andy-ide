@@ -7208,7 +7208,7 @@ mod the_settings {
         let chosen = gui.app().state.config.tabs_height;
         assert!(
             (ide_core::TABS_HEIGHT_MIN..=ide_core::TABS_HEIGHT_MAX).contains(&chosen),
-            "the slider set a tab strip height outside 12..=24: {chosen}"
+            "the slider set a tab strip height outside 13..=24: {chosen}"
         );
         assert_ne!(
             chosen,

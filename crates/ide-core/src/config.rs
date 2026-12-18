@@ -86,12 +86,12 @@ pub struct ServerSetting {
 }
 
 /// The least and most a tab strip may be asked to take, in points.
-pub const TABS_HEIGHT_MIN: u8 = 12;
+pub const TABS_HEIGHT_MIN: u8 = 13;
 pub const TABS_HEIGHT_MAX: u8 = 24;
 /// The height of the tab strip when the settings say nothing: egui_stack's own.
 pub const DEFAULT_TABS_HEIGHT: u8 = 24;
 /// The least and most a panel's top band may be asked to take, in points.
-pub const HEADER_HEIGHT_MIN: u8 = 24;
+pub const HEADER_HEIGHT_MIN: u8 = 13;
 pub const HEADER_HEIGHT_MAX: u8 = 64;
 /// The least height of a panel's top band when the settings say nothing.
 pub const DEFAULT_HEADER_HEIGHT: u8 = 24;
