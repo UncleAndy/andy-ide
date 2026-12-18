@@ -7184,6 +7184,61 @@ mod the_settings {
     }
 
     #[test]
+    fn the_tab_strip_height_is_chosen_in_view_and_kept() {
+        let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+        gui.settle();
+        gui.app_mut()
+            .state
+            .settings
+            .open_at(Some(crate::ui::settings::Section::View));
+        gui.settle();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.config.tabs_height,
+            ide_core::DEFAULT_TABS_HEIGHT,
+            "the view starts with a tab strip that is not egui_stack's"
+        );
+
+        let slider = gui
+            .harness
+            .get_by_role_and_label(egui::accesskit::Role::Slider, "Tabs height");
+        slider.click();
+        gui.settle();
+
+        let chosen = gui.app().state.config.tabs_height;
+        assert!(
+            (ide_core::TABS_HEIGHT_MIN..=ide_core::TABS_HEIGHT_MAX).contains(&chosen),
+            "the slider set a tab strip height outside 12..=24: {chosen}"
+        );
+        assert_ne!(
+            chosen,
+            ide_core::DEFAULT_TABS_HEIGHT,
+            "the press on the slider did not move the tab strip height"
+        );
+        assert!(
+            written_config(&gui).contains(&format!("tabs_height = {chosen}")),
+            "the tab strip height was not written down: {}",
+            written_config(&gui)
+        );
+
+        let path = gui
+            .app()
+            .dock
+            .find_tab(&Tab::Editor)
+            .expect("the editor tab");
+        let leaf = gui
+            .app()
+            .dock
+            .leaf(path.node_path())
+            .expect("the editor leaf");
+        let drawn = leaf.viewport.top() - leaf.rect.top();
+        assert!(
+            (drawn - f32::from(chosen)).abs() < 0.51,
+            "the dock drew a {drawn:.1} point tab strip for a {chosen} point setting"
+        );
+    }
+
+    #[test]
     fn a_scale_change_does_not_push_the_dialog_off_the_window() {
         // The dialog asks the window for its room every frame, but the modal's area hands the content
         // the size it had on the frame before: a dialog that only said how small it may be kept the

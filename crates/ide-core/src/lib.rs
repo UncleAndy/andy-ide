@@ -13,7 +13,10 @@ pub mod tabs;
 pub mod watch;
 pub mod workspace;
 
-pub use config::{Config, ServerSetting, Theme, ThemePalette};
+pub use config::{
+    Config, DEFAULT_TABS_HEIGHT, ServerSetting, TABS_HEIGHT_MAX, TABS_HEIGHT_MIN, Theme,
+    ThemePalette,
+};
 pub use launch::{Answer, How as LaunchKind, decide as decide_launch, house};
 pub use lock::{Locked, ProjectLock};
 pub use project::{Entry, EntryKind, Project, TreeOptions};

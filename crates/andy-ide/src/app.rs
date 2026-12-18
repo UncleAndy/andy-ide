@@ -429,6 +429,7 @@ impl App {
             // The theme is read before the state is borrowed: the dock is given its colours, and
             // the viewer holds the state for the rest of the panel.
             let theme = self.state.config.theme;
+            let tabs_height = self.state.config.tabs_height;
             let mut viewer = Viewer {
                 state: &mut self.state,
             };
@@ -437,8 +438,12 @@ impl App {
             // space under the last row of a panel — between the row of facts and the edge a person
             // sees as the panel's end. The sides and the top keep theirs: there the margin is what
             // holds the text off the border.
-            let mut style =
-                crate::ui::theme::dock_style_of(ui.style().as_ref(), theme, palette_choice);
+            let mut style = crate::ui::theme::dock_style_of(
+                ui.style().as_ref(),
+                theme,
+                palette_choice,
+                tabs_height,
+            );
             style.tab.tab_body.inner_margin.bottom = 0;
             // For the checks that watch where the board of tabs sits: the dock paints its own
             // background, so its rectangle is not among the shapes a check can read.

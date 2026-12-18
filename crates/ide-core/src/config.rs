@@ -85,6 +85,12 @@ pub struct ServerSetting {
     pub args: Vec<String>,
 }
 
+/// The least and most a tab strip may be asked to take, in points.
+pub const TABS_HEIGHT_MIN: u8 = 12;
+pub const TABS_HEIGHT_MAX: u8 = 24;
+/// The height of the tab strip when the settings say nothing: egui_stack's own.
+pub const DEFAULT_TABS_HEIGHT: u8 = 24;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -94,6 +100,8 @@ pub struct Config {
     pub font_size: f32,
     /// How wide one indent step is, in columns; also how wide a tab is drawn.
     pub tab_width: u8,
+    /// Height of the strip of panel tabs, in points.
+    pub tabs_height: u8,
     /// Whether an indent step is written with spaces; a tab otherwise.
     pub indent_with_spaces: bool,
     pub show_hidden: bool,
@@ -129,6 +137,7 @@ impl Default for Config {
             palette: ThemePalette::Agent,
             font_size: 14.0,
             tab_width: 4,
+            tabs_height: DEFAULT_TABS_HEIGHT,
             indent_with_spaces: true,
             show_hidden: false,
             trim_trailing_whitespace: false,
@@ -152,7 +161,10 @@ impl Config {
             return Config::default();
         };
         match toml::from_str::<Config>(&text) {
-            Ok(config) => config,
+            Ok(mut config) => {
+                config.tabs_height = config.tabs_height.clamp(TABS_HEIGHT_MIN, TABS_HEIGHT_MAX);
+                config
+            }
             Err(error) => {
                 tracing::warn!(
                     path = %path.display(),

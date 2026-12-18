@@ -8,7 +8,7 @@
 //! screen, because it is what is read. The dark theme stays egui's own.
 
 use egui::Color32;
-use ide_core::{Theme, ThemePalette as PaletteChoice};
+use ide_core::{TABS_HEIGHT_MAX, TABS_HEIGHT_MIN, Theme, ThemePalette as PaletteChoice};
 use shadcn_egui::{
     FontFiles, FontKind, FontSource, Metrics as ShadcnMetrics, Palette as ShadcnPalette,
     Style as ShadcnStyle, Theme as ShadcnTheme,
@@ -304,16 +304,23 @@ pub fn tab_bar_fill_of(theme: Theme, choice: PaletteChoice) -> Color32 {
 /// the shadcn tokens so the dock follows the same palette as the panels beside it.
 #[cfg(test)]
 pub fn dock_style(style: &egui::Style, theme: Theme) -> egui_stack::Style {
-    dock_style_of(style, theme, PaletteChoice::Agent)
+    dock_style_of(
+        style,
+        theme,
+        PaletteChoice::Agent,
+        ide_core::DEFAULT_TABS_HEIGHT,
+    )
 }
 
 pub fn dock_style_of(
     style: &egui::Style,
     theme: Theme,
     choice: PaletteChoice,
+    tabs_height: u8,
 ) -> egui_stack::Style {
     let palette = palette_of(theme, choice);
     let mut dock = egui_stack::Style::from_egui(style);
+    dock.tab_bar.height = f32::from(tabs_height.clamp(TABS_HEIGHT_MIN, TABS_HEIGHT_MAX));
     dock.tab_bar.bg_fill = tab_bar_fill_of(theme, choice);
     dock.tab_bar.hline_color = palette.border;
     dock.tab.tab_body.bg_fill = palette.background;
@@ -568,6 +575,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_tab_strip_height_follows_the_setting() {
+        let style = egui::Style::default();
+        assert_eq!(
+            dock_style(&style, Theme::Dark).tab_bar.height,
+            f32::from(ide_core::DEFAULT_TABS_HEIGHT),
+            "the default tab strip is not egui_stack's own height"
+        );
+        for height in [TABS_HEIGHT_MIN, 16, TABS_HEIGHT_MAX] {
+            assert_eq!(
+                dock_style_of(&style, Theme::Dark, PaletteChoice::Agent, height)
+                    .tab_bar
+                    .height,
+                f32::from(height),
+                "the requested tab strip height {height} was not taken"
+            );
+        }
+        assert_eq!(
+            dock_style_of(&style, Theme::Dark, PaletteChoice::Agent, 1)
+                .tab_bar
+                .height,
+            f32::from(TABS_HEIGHT_MIN),
+            "a tab strip shorter than the range was not brought up to the least"
+        );
+        assert_eq!(
+            dock_style_of(&style, Theme::Dark, PaletteChoice::Agent, 99)
+                .tab_bar
+                .height,
+            f32::from(TABS_HEIGHT_MAX),
+            "a tab strip taller than the range was not brought down to the most"
+        );
     }
 
     #[test]

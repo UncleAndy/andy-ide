@@ -14,6 +14,7 @@ use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 
 use crate::state::{AppState, DEFAULT_FONT_SIZE};
 use crate::ui::Tab;
+use ide_core::{TABS_HEIGHT_MAX, TABS_HEIGHT_MIN};
 
 /// The sizes the dialog offers by hand. Every press lands on one of them, never between two: a slider
 /// moves its handle to where the pointer pressed, so touching one either magnified the window or shrank
@@ -240,6 +241,21 @@ fn view_section(ui: &mut egui::Ui, state: &mut AppState, ctx: &egui::Context) {
     });
     if palette != state.config.palette {
         state.config.palette = palette;
+        state.save_config();
+        ctx.request_repaint();
+    }
+    ui.add_space(8.0);
+
+    let mut tabs_height = state.config.tabs_height;
+    if ui
+        .add(
+            egui::Slider::new(&mut tabs_height, TABS_HEIGHT_MIN..=TABS_HEIGHT_MAX)
+                .text("Tabs height")
+                .suffix(" px"),
+        )
+        .changed()
+    {
+        state.config.tabs_height = tabs_height.clamp(TABS_HEIGHT_MIN, TABS_HEIGHT_MAX);
         state.save_config();
         ctx.request_repaint();
     }
