@@ -5065,7 +5065,9 @@ dependencies = [
  "egui",
  "log",
  "shadcn-egui-core",
+ "shadcn-egui-font-geist-mono",
  "shadcn-egui-font-inter",
+ "shadcn-egui-font-jetbrains-mono",
  "shadcn-egui-icons-lucide",
  "skrifa",
 ]
@@ -5077,10 +5079,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68a7e835d0186168660ba9e9375c971af2657432651fbf8c7660c48d61c4608c"
 
 [[package]]
+name = "shadcn-egui-font-geist-mono"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99784f7eace753a683b3900bc64e27a30bcb3a9c56faea082a63fbd2e4332bfa"
+dependencies = [
+ "shadcn-egui-core",
+]
+
+[[package]]
 name = "shadcn-egui-font-inter"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f288497d89249ce40b67514f439a33ab0dec730197a9a577facc242e616c7d96"
+dependencies = [
+ "shadcn-egui-core",
+]
+
+[[package]]
+name = "shadcn-egui-font-jetbrains-mono"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30039735e90867a827171940dd4449cf7fe5a27c5f60cac7567172785fcc82ce"
 dependencies = [
  "shadcn-egui-core",
 ]

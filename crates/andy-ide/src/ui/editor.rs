@@ -2,8 +2,9 @@
 
 use egui::Ui;
 
+use crate::editor::font;
+use crate::editor::theme;
 use crate::editor::view;
-use crate::editor::view::Palette;
 use crate::state::AppState;
 use crate::ui::preview;
 use crate::ui::tabs;
@@ -47,7 +48,8 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
         crate::ui::search::bar(ui, state);
     }
 
-    let palette = Palette::for_theme(state.config.theme);
+    let palette = theme::palette_of(state.config.editor_theme, state.config.theme);
+    let font = font::font_id(state.config.editor_font, state.config.editor_font_size);
     // The margin marks are read before the buffer is borrowed: both live in the state,
     // and a file being edited has both.
     let marks = match state.active_buffer() {
@@ -79,7 +81,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     }
 
     let changed = match state.active_buffer_mut() {
-        Some(buffer) => view::ui(ui, buffer, palette, &marks),
+        Some(buffer) => view::ui(ui, buffer, palette, font, &marks),
         None => false,
     };
     if changed {

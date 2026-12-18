@@ -24,7 +24,7 @@ eframe = "0.38.1"
 egui = { version = "0.38.1", features = ["default_fonts", "monochrome_emoji_fonts"] }
 # The design system for the chrome, panels and forms. Consumer crate is pure Rust
 # (no build.rs, no Node/pnpm); pinned while its API is young.
-shadcn-egui = "=0.10.1"
+shadcn-egui = { version = "=0.10.1", features = ["font-jetbrains-mono", "font-geist-mono"] }
 # The shadcn theme installer wraps a base font set; keep the window's existing
 # Ubuntu-Light body face in front of shadcn's type scale and Inter fallback.
 epaint_default_fonts = "=0.38.1"

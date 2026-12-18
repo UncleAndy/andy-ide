@@ -101,6 +101,7 @@ pub fn fonts_with_fallback() -> egui::FontDefinitions {
         behind.push("dejavu-sans".to_owned());
         behind.push("openmoji-black".to_owned());
     }
+    crate::editor::font::install_families(&mut fonts);
     fonts
 }
 

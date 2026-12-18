@@ -1,6 +1,8 @@
 //! The text editor: one buffer per open tab.
 
 pub mod edit;
+pub mod font;
+pub mod theme;
 pub mod view;
 
 use std::ops::Range;

@@ -8,15 +8,14 @@ use std::sync::Arc;
 
 use egui::text::{ByteIndex, CCursor, LayoutJob, LayoutSection};
 use egui::{
-    Color32, CornerRadius, Event, FontId, Galley, Id, Key, Pos2, Rect, Sense, TextFormat,
-    TextStyle, Ui, Vec2,
+    Color32, CornerRadius, Event, FontId, Galley, Id, Key, Pos2, Rect, Sense, TextFormat, Ui, Vec2,
 };
-use ide_core::Theme;
 use ide_git::{LineMark, MarkKind};
-use ide_syntax::{HighlightSpan, TokenKind};
+use ide_syntax::HighlightSpan;
 
 use super::EditorBuffer;
 use super::edit::Motion;
+use super::theme::EditorPalette;
 use super::{Ask, on_a_symbol};
 
 /// Caret width in points.
@@ -30,107 +29,14 @@ const CARET_WIDTH: f32 = 1.5;
 /// caret cannot strobe in step with a 60 Hz repaint.
 const CARET_BLINK: f64 = 0.53;
 
-/// Colours of the text area for one theme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Palette {
-    pub selection: Color32,
-    /// Behind a use of the symbol under the caret, dimmer than a selection: it is
-    /// context, not a choice the user made.
-    pub occurrence: Color32,
-    /// Behind every match of the search in the bar, dimmer than the one the caret is on.
-    pub search: Color32,
-    /// Behind the match the caret stands on.
-    pub search_current: Color32,
-    pub caret: Color32,
-    pub gutter_bg: Color32,
-    pub gutter_fg: Color32,
-    pub gutter_fg_active: Color32,
-    /// The margin stripes: a line the index does not have, one it has differently,
-    /// and one it has and the file no longer does.
-    pub mark_added: Color32,
-    pub mark_modified: Color32,
-    pub mark_deleted: Color32,
-    pub foreground: Color32,
-}
-
-impl Palette {
-    pub const DARK: Palette = Palette {
-        selection: Color32::from_rgb(38, 79, 120),
-        occurrence: Color32::from_rgba_premultiplied(46, 74, 46, 90),
-        search: Color32::from_rgba_premultiplied(120, 96, 24, 120),
-        search_current: Color32::from_rgba_premultiplied(196, 150, 30, 190),
-        caret: Color32::from_rgb(220, 220, 220),
-        gutter_bg: Color32::from_rgb(30, 30, 30),
-        gutter_fg: Color32::from_rgb(110, 110, 110),
-        gutter_fg_active: Color32::from_rgb(200, 200, 200),
-        mark_added: Color32::from_rgb(78, 154, 92),
-        mark_modified: Color32::from_rgb(86, 132, 196),
-        mark_deleted: Color32::from_rgb(196, 84, 84),
-        foreground: Color32::from_rgb(212, 212, 212),
-    };
-
-    pub const LIGHT: Palette = Palette {
-        selection: Color32::from_rgb(181, 213, 255),
-        occurrence: Color32::from_rgba_premultiplied(180, 214, 180, 120),
-        search: Color32::from_rgba_premultiplied(255, 232, 150, 160),
-        search_current: Color32::from_rgba_premultiplied(255, 196, 60, 220),
-        caret: Color32::from_rgb(20, 20, 20),
-        gutter_bg: Color32::from_rgb(242, 244, 247),
-        gutter_fg: Color32::from_rgb(138, 145, 154),
-        gutter_fg_active: Color32::from_rgb(40, 40, 40),
-        mark_added: Color32::from_rgb(40, 130, 60),
-        mark_modified: Color32::from_rgb(40, 90, 170),
-        mark_deleted: Color32::from_rgb(180, 50, 50),
-        foreground: Color32::from_rgb(30, 30, 30),
-    };
-
-    pub fn for_theme(theme: Theme) -> Palette {
-        match theme {
-            Theme::Dark => Palette::DARK,
-            Theme::Light => Palette::LIGHT,
-        }
-    }
-
-    /// Colour of one token; the light scheme has to stay readable on white.
-    pub fn token(self, kind: TokenKind) -> Color32 {
-        match (self.foreground, kind) {
-            _ if self == Palette::LIGHT => match kind {
-                TokenKind::Keyword => Color32::from_rgb(160, 32, 160),
-                TokenKind::Type => Color32::from_rgb(0, 110, 110),
-                TokenKind::Function | TokenKind::Method => Color32::from_rgb(110, 80, 0),
-                TokenKind::Variable => Color32::from_rgb(20, 60, 140),
-                TokenKind::Constant => Color32::from_rgb(0, 90, 160),
-                TokenKind::String => Color32::from_rgb(170, 60, 20),
-                TokenKind::Escape => Color32::from_rgb(140, 90, 0),
-                TokenKind::Number => Color32::from_rgb(60, 120, 20),
-                TokenKind::Comment | TokenKind::DocComment => Color32::from_rgb(90, 130, 80),
-                TokenKind::Attribute => Color32::from_rgb(20, 60, 140),
-                TokenKind::Operator => Color32::from_rgb(30, 30, 30),
-                TokenKind::Punctuation => Color32::from_rgb(90, 90, 90),
-                TokenKind::Error => Color32::from_rgb(200, 30, 30),
-            },
-            _ => match kind {
-                TokenKind::Keyword => Color32::from_rgb(197, 134, 192),
-                TokenKind::Type => Color32::from_rgb(78, 201, 176),
-                TokenKind::Function | TokenKind::Method => Color32::from_rgb(220, 220, 170),
-                TokenKind::Variable => Color32::from_rgb(156, 220, 254),
-                TokenKind::Constant => Color32::from_rgb(79, 193, 255),
-                TokenKind::String => Color32::from_rgb(206, 145, 120),
-                TokenKind::Escape => Color32::from_rgb(215, 186, 125),
-                TokenKind::Number => Color32::from_rgb(181, 206, 168),
-                TokenKind::Comment | TokenKind::DocComment => Color32::from_rgb(106, 153, 85),
-                TokenKind::Attribute => Color32::from_rgb(156, 220, 254),
-                TokenKind::Operator => Color32::from_rgb(212, 212, 212),
-                TokenKind::Punctuation => Color32::from_rgb(128, 128, 128),
-                TokenKind::Error => Color32::from_rgb(244, 71, 71),
-            },
-        }
-    }
-}
-
 /// Draws the buffer and handles its input. Returns true when the text changed.
-pub fn ui(ui: &mut Ui, buffer: &mut EditorBuffer, palette: Palette, marks: &[LineMark]) -> bool {
-    let font = TextStyle::Monospace.resolve(ui.style());
+pub fn ui(
+    ui: &mut Ui,
+    buffer: &mut EditorBuffer,
+    palette: EditorPalette,
+    font: FontId,
+    marks: &[LineMark],
+) -> bool {
     let (char_w, row_h) = ui
         .ctx()
         .fonts_mut(|fonts| (fonts.glyph_width(&font, ' '), fonts.row_height(&font)));
@@ -171,7 +77,7 @@ pub fn ui(ui: &mut Ui, buffer: &mut EditorBuffer, palette: Palette, marks: &[Lin
         // The paper the file is read on. A panel is a tool's surface and stands a step off the
         // window; the text is the page, and it is the brightest thing on screen.
         ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, ui.visuals().extreme_bg_color);
+            .rect_filled(rect, CornerRadius::ZERO, palette.background);
         let origin = rect.min;
         let digits = ((line_count as f32).log10().floor() as usize + 1).max(2);
         let gutter_width = digits as f32 * char_w + 8.0;
@@ -464,7 +370,7 @@ pub fn ui(ui: &mut Ui, buffer: &mut EditorBuffer, palette: Palette, marks: &[Lin
         if let Some(view) = buffer.completions.as_ref()
             && !view.lines.is_empty()
         {
-            draw_completions(ui.ctx(), caret_pos, row_h, view);
+            draw_completions(ui.ctx(), caret_pos, row_h, palette, view);
         }
         // The parameters of the call the caret stands in. The list of words wins while it is up:
         // two popups at one caret would fight, and the list is the one being chosen from.
@@ -663,7 +569,7 @@ fn paint_search(
 fn paint_gutter(
     _ui: &Ui,
     painter: &egui::Painter,
-    palette: Palette,
+    palette: EditorPalette,
     buffer: &EditorBuffer,
     rect: Rect,
     origin: Pos2,
@@ -735,7 +641,7 @@ impl LineLayouts {
         buffer: &EditorBuffer,
         spans: &[HighlightSpan],
         font: &FontId,
-        palette: Palette,
+        palette: EditorPalette,
         first_line: usize,
         last_line: usize,
     ) -> Self {
@@ -758,7 +664,7 @@ impl LineLayouts {
 /// Everything the selection and the caret need to draw on the same grid.
 struct PaintCtx<'a> {
     painter: &'a egui::Painter,
-    palette: Palette,
+    palette: EditorPalette,
     origin: Pos2,
     char_w: f32,
     row_h: f32,
@@ -830,7 +736,7 @@ fn line_galley(
     buffer: &EditorBuffer,
     spans: &[HighlightSpan],
     font: &FontId,
-    palette: Palette,
+    palette: EditorPalette,
     line: usize,
 ) -> Option<Arc<Galley>> {
     let job = line_job(buffer, spans, font, palette, line);
@@ -850,7 +756,7 @@ fn line_job(
     buffer: &EditorBuffer,
     spans: &[HighlightSpan],
     font: &FontId,
-    palette: Palette,
+    palette: EditorPalette,
     line: usize,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
@@ -919,7 +825,7 @@ fn floor_boundary(text: &str, index: usize) -> usize {
 
 fn paint_galleys(
     painter: &egui::Painter,
-    palette: Palette,
+    palette: EditorPalette,
     layouts: &LineLayouts,
     origin: Pos2,
     row_h: f32,
@@ -993,7 +899,13 @@ fn draw_signature_help(
         });
 }
 
-fn draw_completions(ctx: &egui::Context, at: Pos2, row_h: f32, view: &crate::ui::completion::View) {
+fn draw_completions(
+    ctx: &egui::Context,
+    at: Pos2,
+    row_h: f32,
+    palette: EditorPalette,
+    view: &crate::ui::completion::View,
+) {
     const WIDTH: f32 = 340.0;
     let height = row_h * view.lines.len() as f32 + 8.0;
     // `screen_rect` left egui in 0.36; the window is the viewport now.
@@ -1020,7 +932,7 @@ fn draw_completions(ctx: &egui::Context, at: Pos2, row_h: f32, view: &crate::ui:
                     // "ключевые слова надо подсвечивать ярче, а описание можно и так как сейчас".
                     let mut row = egui::Frame::NONE;
                     if chosen {
-                        row = row.fill(ui.visuals().selection.bg_fill);
+                        row = row.fill(palette.selection);
                     }
                     row.show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1543,7 +1455,7 @@ mod geometry_tests {
 
 #[cfg(test)]
 mod line_job_tests {
-    use super::{Palette, line_job};
+    use super::line_job;
     use crate::editor::EditorBuffer;
     use egui::FontId;
     use std::path::PathBuf;
@@ -1562,7 +1474,7 @@ mod line_job_tests {
         let font = FontId::monospace(14.0);
 
         for line in 0..buffer.line_count() {
-            let job = line_job(&buffer, &spans, &font, Palette::DARK, line);
+            let job = line_job(&buffer, &spans, &font, crate::editor::theme::DARK, line);
             let expected: String = buffer.line_text(line).replace('\t', "    ");
             assert_eq!(
                 job.text, expected,
@@ -1607,7 +1519,7 @@ mod char_boundary_tests {
         // And the layout must survive too, which is where the panic happened.
         let font = FontId::monospace(14.0);
         for line in 0..buffer.line_count() {
-            let _ = line_job(buffer, &spans, &font, Palette::DARK, line);
+            let _ = line_job(buffer, &spans, &font, crate::editor::theme::DARK, line);
         }
     }
 
@@ -1647,7 +1559,7 @@ mod char_boundary_tests {
         }];
 
         let font = FontId::monospace(14.0);
-        let job = line_job(&buffer, &spans, &font, Palette::DARK, 0);
+        let job = line_job(&buffer, &spans, &font, crate::editor::theme::DARK, 0);
         assert_eq!(
             job.text,
             buffer.line_text(0),

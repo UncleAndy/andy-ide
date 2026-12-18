@@ -15,8 +15,9 @@ use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 use crate::state::{AppState, DEFAULT_FONT_SIZE};
 use crate::ui::Tab;
 use ide_core::{
-    HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, INNER_TABS_HEIGHT_MAX, INNER_TABS_HEIGHT_MIN,
-    TABS_HEIGHT_MAX, TABS_HEIGHT_MIN,
+    EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorFont, EditorTheme, HEADER_HEIGHT_MAX,
+    HEADER_HEIGHT_MIN, INNER_TABS_HEIGHT_MAX, INNER_TABS_HEIGHT_MIN, TABS_HEIGHT_MAX,
+    TABS_HEIGHT_MIN,
 };
 
 /// The sizes the dialog offers by hand. Every press lands on one of them, never between two: a slider
@@ -338,6 +339,70 @@ fn view_section(ui: &mut egui::Ui, state: &mut AppState, ctx: &egui::Context) {
 
 /// How the editor writes and saves.
 fn editor_section(ui: &mut egui::Ui, state: &mut AppState) {
+    ui.label("Colors");
+    let mut editor_theme = state.config.editor_theme;
+    let theme_combo = egui::ComboBox::from_id_salt("editor-theme")
+        .selected_text(editor_theme.title())
+        .show_ui(ui, |ui| {
+            for candidate in EditorTheme::ALL {
+                ui.selectable_value(&mut editor_theme, candidate, candidate.title());
+            }
+        });
+    theme_combo.response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Editor theme");
+        info.current_text_value = Some(editor_theme.title().to_owned());
+        info
+    });
+    if editor_theme != state.config.editor_theme {
+        state.config.editor_theme = editor_theme;
+        state.save_config();
+        ui.ctx().request_repaint();
+    }
+    ui.weak("Auto follows the interface Dark/Light choice; named schemes stay fixed.");
+    ui.add_space(8.0);
+
+    ui.label("Font");
+    let mut editor_font = state.config.editor_font;
+    let font_combo = egui::ComboBox::from_id_salt("editor-font")
+        .selected_text(editor_font.title())
+        .show_ui(ui, |ui| {
+            for candidate in EditorFont::ALL {
+                ui.selectable_value(&mut editor_font, candidate, candidate.title());
+            }
+        });
+    font_combo.response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Editor font");
+        info.current_text_value = Some(editor_font.title().to_owned());
+        info
+    });
+    if editor_font != state.config.editor_font {
+        state.config.editor_font = editor_font;
+        state.save_config();
+        ui.ctx().request_repaint();
+    }
+    let mut editor_size = state.config.editor_font_size;
+    if ui
+        .add(
+            egui::Slider::new(
+                &mut editor_size,
+                EDITOR_FONT_SIZE_MIN..=EDITOR_FONT_SIZE_MAX,
+            )
+            .text("Editor font size")
+            .suffix(" px")
+            .step_by(0.5),
+        )
+        .on_hover_text(
+            "The editor's own monospace family and size; the rest of the window keeps the interface scale",
+        )
+        .changed()
+    {
+        state.config.editor_font_size =
+            editor_size.clamp(EDITOR_FONT_SIZE_MIN, EDITOR_FONT_SIZE_MAX);
+        state.save_config();
+        ui.ctx().request_repaint();
+    }
+    ui.add_space(8.0);
+
     ui.label("Indentation");
     let mut width = i32::from(state.config.tab_width);
     let changed = ui

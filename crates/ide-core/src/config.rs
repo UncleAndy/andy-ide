@@ -21,6 +21,88 @@ pub enum Theme {
     Light,
 }
 
+/// Colour scheme of the editor alone. `Auto` follows the interface's Dark/Light choice; every
+/// other variant is fixed and does not move when the interface theme or palette changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditorTheme {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+    Monokai,
+    Dracula,
+    OneDark,
+    SolarizedDark,
+    SolarizedLight,
+    GithubDark,
+}
+
+impl EditorTheme {
+    pub const ALL: [EditorTheme; 9] = [
+        EditorTheme::Auto,
+        EditorTheme::Dark,
+        EditorTheme::Light,
+        EditorTheme::Monokai,
+        EditorTheme::Dracula,
+        EditorTheme::OneDark,
+        EditorTheme::SolarizedDark,
+        EditorTheme::SolarizedLight,
+        EditorTheme::GithubDark,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            EditorTheme::Auto => "Auto (follow interface)",
+            EditorTheme::Dark => "Dark",
+            EditorTheme::Light => "Light",
+            EditorTheme::Monokai => "Monokai",
+            EditorTheme::Dracula => "Dracula",
+            EditorTheme::OneDark => "One Dark",
+            EditorTheme::SolarizedDark => "Solarized Dark",
+            EditorTheme::SolarizedLight => "Solarized Light",
+            EditorTheme::GithubDark => "GitHub Dark",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == EditorTheme::Auto
+    }
+}
+
+/// Monospace family used by the editor independently of the interface's monospace font.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditorFont {
+    #[default]
+    Hack,
+    JetBrainsMono,
+    GeistMono,
+}
+
+impl EditorFont {
+    pub const ALL: [EditorFont; 3] = [
+        EditorFont::Hack,
+        EditorFont::JetBrainsMono,
+        EditorFont::GeistMono,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            EditorFont::Hack => "Hack",
+            EditorFont::JetBrainsMono => "JetBrains Mono",
+            EditorFont::GeistMono => "Geist Mono",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == EditorFont::Hack
+    }
+}
+
+/// Bounds of the editor's own font size, in logical points, and its default.
+pub const EDITOR_FONT_SIZE_MIN: f32 = 8.0;
+pub const EDITOR_FONT_SIZE_MAX: f32 = 32.0;
+pub const DEFAULT_EDITOR_FONT_SIZE: f32 = 13.0;
+
 /// A named colour palette on top of the light/dark mode. `Agent` is the
 /// blue-grey palette drawn from the agent-panel mockup; the others come from
 /// shadcn's own colour themes.
@@ -108,6 +190,14 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "ThemePalette::is_default")]
     pub palette: ThemePalette,
     pub font_size: f32,
+    /// The editor's own colour scheme; independent of `theme` and `palette` unless `Auto`.
+    #[serde(default, skip_serializing_if = "EditorTheme::is_default")]
+    pub editor_theme: EditorTheme,
+    /// The editor's own monospace family.
+    #[serde(default, skip_serializing_if = "EditorFont::is_default")]
+    pub editor_font: EditorFont,
+    /// The editor's own font size, in logical points.
+    pub editor_font_size: f32,
     /// How wide one indent step is, in columns; also how wide a tab is drawn.
     pub tab_width: u8,
     /// Height of the strip of panel tabs, in points.
@@ -150,6 +240,9 @@ impl Default for Config {
             theme: Theme::Dark,
             palette: ThemePalette::Agent,
             font_size: 14.0,
+            editor_theme: EditorTheme::Auto,
+            editor_font: EditorFont::Hack,
+            editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
             tab_width: 4,
             tabs_height: DEFAULT_TABS_HEIGHT,
             header_height: DEFAULT_HEADER_HEIGHT,
@@ -185,6 +278,9 @@ impl Config {
                 config.inner_tabs_height = config
                     .inner_tabs_height
                     .clamp(INNER_TABS_HEIGHT_MIN, INNER_TABS_HEIGHT_MAX);
+                config.editor_font_size = config
+                    .editor_font_size
+                    .clamp(EDITOR_FONT_SIZE_MIN, EDITOR_FONT_SIZE_MAX);
                 config
             }
             Err(error) => {
@@ -231,5 +327,47 @@ mod tests {
         let again = Config::load_or_default(&path);
         assert_eq!(again.header_height, 37);
         assert_eq!(again.inner_tabs_height, 44);
+    }
+}
+
+#[cfg(test)]
+mod editor_settings_tests {
+    use super::*;
+
+    #[test]
+    fn the_editor_settings_default_to_auto_hack_and_13_points() {
+        let config = Config::default();
+        assert_eq!(config.editor_theme, EditorTheme::Auto);
+        assert_eq!(config.editor_font, EditorFont::Hack);
+        assert_eq!(config.editor_font_size, DEFAULT_EDITOR_FONT_SIZE);
+        assert_eq!(EditorTheme::ALL.len(), 9);
+        assert_eq!(EditorFont::ALL.len(), 3);
+    }
+
+    #[test]
+    fn the_editor_settings_are_clamped_and_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "editor_theme = \"Monokai\"\neditor_font = \"JetBrainsMono\"\neditor_font_size = 2.0\n",
+        )
+        .unwrap();
+        let loaded = Config::load_or_default(&path);
+        assert_eq!(loaded.editor_theme, EditorTheme::Monokai);
+        assert_eq!(loaded.editor_font, EditorFont::JetBrainsMono);
+        assert_eq!(loaded.editor_font_size, EDITOR_FONT_SIZE_MIN);
+
+        let changed = Config {
+            editor_theme: EditorTheme::SolarizedLight,
+            editor_font: EditorFont::GeistMono,
+            editor_font_size: 18.5,
+            ..Config::default()
+        };
+        changed.save(&path).unwrap();
+        let again = Config::load_or_default(&path);
+        assert_eq!(again.editor_theme, EditorTheme::SolarizedLight);
+        assert_eq!(again.editor_font, EditorFont::GeistMono);
+        assert_eq!(again.editor_font_size, 18.5);
     }
 }

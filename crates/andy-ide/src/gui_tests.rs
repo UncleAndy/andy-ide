@@ -1641,8 +1641,8 @@ fn the_matches_of_the_search_are_painted_in_the_text() {
     // Every match is dim, the one the caret stands on is bright: both are the search's own
     // colours, told apart from the highlight of the symbol under the caret.
     let (dim, bright) = (
-        crate::editor::view::Palette::DARK.search,
-        crate::editor::view::Palette::DARK.search_current,
+        crate::editor::theme::DARK.search,
+        crate::editor::theme::DARK.search_current,
     );
     let mut painted = 0;
     for clipped in &gui.harness.output().shapes {
@@ -7330,6 +7330,81 @@ mod the_settings {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_editor_colours_and_font_are_chosen_in_settings() {
+        let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+        gui.settle();
+        gui.app_mut()
+            .state
+            .settings
+            .open_at(Some(crate::ui::settings::Section::Editor));
+        gui.settle();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.config.editor_theme,
+            ide_core::EditorTheme::Auto
+        );
+        assert_eq!(
+            gui.app().state.config.editor_font,
+            ide_core::EditorFont::Hack
+        );
+        assert_eq!(
+            gui.app().state.config.editor_font_size,
+            ide_core::DEFAULT_EDITOR_FONT_SIZE
+        );
+
+        gui.harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Editor theme")
+            .click();
+        gui.settle();
+        gui.harness.get_by_label("Monokai").click();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.config.editor_theme,
+            ide_core::EditorTheme::Monokai
+        );
+        assert_eq!(
+            gui.app().state.config.theme,
+            ide_core::Theme::Dark,
+            "choosing the editor scheme changed the interface theme"
+        );
+
+        gui.harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Editor font")
+            .click();
+        gui.settle();
+        gui.harness.get_by_label("JetBrains Mono").click();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.config.editor_font,
+            ide_core::EditorFont::JetBrainsMono
+        );
+
+        let slider = gui
+            .harness
+            .get_by_role_and_label(egui::accesskit::Role::Slider, "Editor font size");
+        slider.click();
+        gui.settle();
+        let chosen = gui.app().state.config.editor_font_size;
+        assert!(
+            (ide_core::EDITOR_FONT_SIZE_MIN..=ide_core::EDITOR_FONT_SIZE_MAX).contains(&chosen),
+            "the editor font size is outside its range: {chosen}"
+        );
+        assert_ne!(
+            chosen,
+            ide_core::DEFAULT_EDITOR_FONT_SIZE,
+            "the press on Editor font size did not move it"
+        );
+
+        let written = written_config(&gui);
+        assert!(written.contains("editor_theme = \"Monokai\""), "{written}");
+        assert!(
+            written.contains("editor_font = \"JetBrainsMono\""),
+            "{written}"
+        );
+        assert!(written.contains("editor_font_size ="), "{written}");
     }
 
     #[test]

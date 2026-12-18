@@ -1,0 +1,413 @@
+//! The editor's own colour schemes, independent of the window theme and palette.
+//!
+//! A palette covers everything the editor paints itself: the paper, the text and token colours,
+//! gutter, selection, search, caret and the git margin marks. `Auto` follows the interface's
+//! Dark/Light choice; every named scheme keeps its look whichever interface theme is active.
+
+use egui::Color32;
+use ide_core::{EditorTheme, Theme};
+use ide_syntax::TokenKind;
+
+/// Colours of the editor text area for one scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorPalette {
+    pub background: Color32,
+    pub foreground: Color32,
+    pub selection: Color32,
+    /// Behind a use of the symbol under the caret, dimmer than a selection.
+    pub occurrence: Color32,
+    /// Behind every match of the search in the bar.
+    pub search: Color32,
+    /// Behind the match the caret stands on.
+    pub search_current: Color32,
+    pub caret: Color32,
+    pub gutter_bg: Color32,
+    pub gutter_fg: Color32,
+    pub gutter_fg_active: Color32,
+    /// The margin stripes: a line added, modified and deleted.
+    pub mark_added: Color32,
+    pub mark_modified: Color32,
+    pub mark_deleted: Color32,
+    pub keyword: Color32,
+    pub type_: Color32,
+    pub function: Color32,
+    pub variable: Color32,
+    pub constant: Color32,
+    pub string: Color32,
+    pub escape: Color32,
+    pub number: Color32,
+    pub comment: Color32,
+    pub doc_comment: Color32,
+    pub attribute: Color32,
+    pub operator: Color32,
+    pub punctuation: Color32,
+    pub error: Color32,
+}
+
+impl EditorPalette {
+    /// Colour of one token in this scheme.
+    pub fn token(self, kind: TokenKind) -> Color32 {
+        match kind {
+            TokenKind::Keyword => self.keyword,
+            TokenKind::Type => self.type_,
+            TokenKind::Function | TokenKind::Method => self.function,
+            TokenKind::Variable => self.variable,
+            TokenKind::Constant => self.constant,
+            TokenKind::String => self.string,
+            TokenKind::Escape => self.escape,
+            TokenKind::Number => self.number,
+            TokenKind::Comment => self.comment,
+            TokenKind::DocComment => self.doc_comment,
+            TokenKind::Attribute => self.attribute,
+            TokenKind::Operator => self.operator,
+            TokenKind::Punctuation => self.punctuation,
+            TokenKind::Error => self.error,
+        }
+    }
+}
+
+const DARK_SEARCH: Color32 = Color32::from_rgba_premultiplied(120, 96, 24, 120);
+const DARK_SEARCH_CURRENT: Color32 = Color32::from_rgba_premultiplied(196, 150, 30, 190);
+const LIGHT_SEARCH: Color32 = Color32::from_rgba_premultiplied(255, 232, 150, 160);
+const LIGHT_SEARCH_CURRENT: Color32 = Color32::from_rgba_premultiplied(255, 196, 60, 220);
+
+pub const DARK: EditorPalette = EditorPalette {
+    background: Color32::from_rgb(0x15, 0x1D, 0x2B),
+    foreground: Color32::from_rgb(212, 212, 212),
+    selection: Color32::from_rgb(38, 79, 120),
+    occurrence: Color32::from_rgba_premultiplied(46, 74, 46, 90),
+    search: DARK_SEARCH,
+    search_current: DARK_SEARCH_CURRENT,
+    caret: Color32::from_rgb(220, 220, 220),
+    gutter_bg: Color32::from_rgb(30, 30, 30),
+    gutter_fg: Color32::from_rgb(110, 110, 110),
+    gutter_fg_active: Color32::from_rgb(200, 200, 200),
+    mark_added: Color32::from_rgb(78, 154, 92),
+    mark_modified: Color32::from_rgb(86, 132, 196),
+    mark_deleted: Color32::from_rgb(196, 84, 84),
+    keyword: Color32::from_rgb(197, 134, 192),
+    type_: Color32::from_rgb(78, 201, 176),
+    function: Color32::from_rgb(220, 220, 170),
+    variable: Color32::from_rgb(156, 220, 254),
+    constant: Color32::from_rgb(79, 193, 255),
+    string: Color32::from_rgb(206, 145, 120),
+    escape: Color32::from_rgb(215, 186, 125),
+    number: Color32::from_rgb(181, 206, 168),
+    comment: Color32::from_rgb(106, 153, 85),
+    doc_comment: Color32::from_rgb(106, 153, 85),
+    attribute: Color32::from_rgb(156, 220, 254),
+    operator: Color32::from_rgb(212, 212, 212),
+    punctuation: Color32::from_rgb(128, 128, 128),
+    error: Color32::from_rgb(244, 71, 71),
+};
+
+pub const LIGHT: EditorPalette = EditorPalette {
+    background: Color32::from_rgb(255, 255, 255),
+    foreground: Color32::from_rgb(30, 30, 30),
+    selection: Color32::from_rgb(181, 213, 255),
+    occurrence: Color32::from_rgba_premultiplied(180, 214, 180, 120),
+    search: LIGHT_SEARCH,
+    search_current: LIGHT_SEARCH_CURRENT,
+    caret: Color32::from_rgb(20, 20, 20),
+    gutter_bg: Color32::from_rgb(242, 244, 247),
+    gutter_fg: Color32::from_rgb(138, 145, 154),
+    gutter_fg_active: Color32::from_rgb(40, 40, 40),
+    mark_added: Color32::from_rgb(40, 130, 60),
+    mark_modified: Color32::from_rgb(40, 90, 170),
+    mark_deleted: Color32::from_rgb(180, 50, 50),
+    keyword: Color32::from_rgb(160, 32, 160),
+    type_: Color32::from_rgb(0, 110, 110),
+    function: Color32::from_rgb(110, 80, 0),
+    variable: Color32::from_rgb(20, 60, 140),
+    constant: Color32::from_rgb(0, 90, 160),
+    string: Color32::from_rgb(170, 60, 20),
+    escape: Color32::from_rgb(140, 90, 0),
+    number: Color32::from_rgb(60, 120, 20),
+    comment: Color32::from_rgb(90, 130, 80),
+    doc_comment: Color32::from_rgb(90, 130, 80),
+    attribute: Color32::from_rgb(20, 60, 140),
+    operator: Color32::from_rgb(30, 30, 30),
+    punctuation: Color32::from_rgb(90, 90, 90),
+    error: Color32::from_rgb(200, 30, 30),
+};
+
+pub const MONOKAI: EditorPalette = EditorPalette {
+    background: Color32::from_rgb(0x27, 0x28, 0x22),
+    foreground: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    selection: Color32::from_rgb(0x49, 0x48, 0x3E),
+    occurrence: Color32::from_rgba_premultiplied(67, 92, 45, 100),
+    search: DARK_SEARCH,
+    search_current: DARK_SEARCH_CURRENT,
+    caret: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    gutter_bg: Color32::from_rgb(0x27, 0x28, 0x22),
+    gutter_fg: Color32::from_rgb(0x75, 0x71, 0x5E),
+    gutter_fg_active: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    mark_added: Color32::from_rgb(0xA6, 0xE2, 0x2E),
+    mark_modified: Color32::from_rgb(0x66, 0xD9, 0xEF),
+    mark_deleted: Color32::from_rgb(0xF9, 0x26, 0x72),
+    keyword: Color32::from_rgb(0xF9, 0x26, 0x72),
+    type_: Color32::from_rgb(0x66, 0xD9, 0xEF),
+    function: Color32::from_rgb(0xA6, 0xE2, 0x2E),
+    variable: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    constant: Color32::from_rgb(0xAE, 0x81, 0xFF),
+    string: Color32::from_rgb(0xE6, 0xDB, 0x74),
+    escape: Color32::from_rgb(0xAE, 0x81, 0xFF),
+    number: Color32::from_rgb(0xAE, 0x81, 0xFF),
+    comment: Color32::from_rgb(0x75, 0x71, 0x5E),
+    doc_comment: Color32::from_rgb(0x75, 0x71, 0x5E),
+    attribute: Color32::from_rgb(0xA6, 0xE2, 0x2E),
+    operator: Color32::from_rgb(0xF9, 0x26, 0x72),
+    punctuation: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    error: Color32::from_rgb(0xF9, 0x26, 0x72),
+};
+
+pub const DRACULA: EditorPalette = EditorPalette {
+    background: Color32::from_rgb(0x28, 0x2A, 0x36),
+    foreground: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    selection: Color32::from_rgb(0x44, 0x47, 0x5A),
+    occurrence: Color32::from_rgba_premultiplied(55, 100, 70, 100),
+    search: DARK_SEARCH,
+    search_current: DARK_SEARCH_CURRENT,
+    caret: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    gutter_bg: Color32::from_rgb(0x28, 0x2A, 0x36),
+    gutter_fg: Color32::from_rgb(0x62, 0x72, 0xA4),
+    gutter_fg_active: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    mark_added: Color32::from_rgb(0x50, 0xFA, 0x7B),
+    mark_modified: Color32::from_rgb(0x8B, 0xE9, 0xFD),
+    mark_deleted: Color32::from_rgb(0xFF, 0x55, 0x55),
+    keyword: Color32::from_rgb(0xFF, 0x79, 0xC6),
+    type_: Color32::from_rgb(0x8B, 0xE9, 0xFD),
+    function: Color32::from_rgb(0x50, 0xFA, 0x7B),
+    variable: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    constant: Color32::from_rgb(0xBD, 0x93, 0xF9),
+    string: Color32::from_rgb(0xF1, 0xFA, 0x8C),
+    escape: Color32::from_rgb(0xFF, 0xB8, 0x6C),
+    number: Color32::from_rgb(0xBD, 0x93, 0xF9),
+    comment: Color32::from_rgb(0x62, 0x72, 0xA4),
+    doc_comment: Color32::from_rgb(0x62, 0x72, 0xA4),
+    attribute: Color32::from_rgb(0x50, 0xFA, 0x7B),
+    operator: Color32::from_rgb(0xFF, 0x79, 0xC6),
+    punctuation: Color32::from_rgb(0xF8, 0xF8, 0xF2),
+    error: Color32::from_rgb(0xFF, 0x55, 0x55),
+};
+
+pub const ONE_DARK: EditorPalette = EditorPalette {
+    background: Color32::from_rgb(0x28, 0x2C, 0x34),
+    foreground: Color32::from_rgb(0xAB, 0xB2, 0xBF),
+    selection: Color32::from_rgb(0x3E, 0x44, 0x51),
+    occurrence: Color32::from_rgba_premultiplied(60, 90, 70, 100),
+    search: DARK_SEARCH,
+    search_current: DARK_SEARCH_CURRENT,
+    caret: Color32::from_rgb(0x52, 0x8B, 0xFF),
+    gutter_bg: Color32::from_rgb(0x28, 0x2C, 0x34),
+    gutter_fg: Color32::from_rgb(0x5C, 0x63, 0x70),
+    gutter_fg_active: Color32::from_rgb(0xAB, 0xB2, 0xBF),
+    mark_added: Color32::from_rgb(0x98, 0xC3, 0x79),
+    mark_modified: Color32::from_rgb(0x61, 0xAF, 0xEF),
+    mark_deleted: Color32::from_rgb(0xE0, 0x6C, 0x75),
+    keyword: Color32::from_rgb(0xC6, 0x78, 0xDD),
+    type_: Color32::from_rgb(0xE5, 0xC0, 0x7B),
+    function: Color32::from_rgb(0x61, 0xAF, 0xEF),
+    variable: Color32::from_rgb(0xE0, 0x6C, 0x75),
+    constant: Color32::from_rgb(0xD1, 0x9A, 0x66),
+    string: Color32::from_rgb(0x98, 0xC3, 0x79),
+    escape: Color32::from_rgb(0x56, 0xB6, 0xC2),
+    number: Color32::from_rgb(0xD1, 0x9A, 0x66),
+    comment: Color32::from_rgb(0x5C, 0x63, 0x70),
+    doc_comment: Color32::from_rgb(0x5C, 0x63, 0x70),
+    attribute: Color32::from_rgb(0xD1, 0x9A, 0x66),
+    operator: Color32::from_rgb(0x56, 0xB6, 0xC2),
+    punctuation: Color32::from_rgb(0xAB, 0xB2, 0xBF),
+    error: Color32::from_rgb(0xE0, 0x6C, 0x75),
+};
+
+pub const SOLARIZED_DARK: EditorPalette = EditorPalette {
+    background: Color32::from_rgb(0x00, 0x2B, 0x36),
+    foreground: Color32::from_rgb(0x83, 0x94, 0x96),
+    selection: Color32::from_rgb(0x07, 0x36, 0x42),
+    occurrence: Color32::from_rgba_premultiplied(40, 80, 70, 100),
+    search: DARK_SEARCH,
+    search_current: DARK_SEARCH_CURRENT,
+    caret: Color32::from_rgb(0x93, 0xA1, 0xA1),
+    gutter_bg: Color32::from_rgb(0x07, 0x36, 0x42),
+    gutter_fg: Color32::from_rgb(0x58, 0x6E, 0x75),
+    gutter_fg_active: Color32::from_rgb(0x93, 0xA1, 0xA1),
+    mark_added: Color32::from_rgb(0x85, 0x99, 0x00),
+    mark_modified: Color32::from_rgb(0x26, 0x8B, 0xD2),
+    mark_deleted: Color32::from_rgb(0xDC, 0x32, 0x2F),
+    keyword: Color32::from_rgb(0x85, 0x99, 0x00),
+    type_: Color32::from_rgb(0xB5, 0x89, 0x00),
+    function: Color32::from_rgb(0x26, 0x8B, 0xD2),
+    variable: Color32::from_rgb(0x83, 0x94, 0x96),
+    constant: Color32::from_rgb(0xCB, 0x4B, 0x16),
+    string: Color32::from_rgb(0x2A, 0xA1, 0x98),
+    escape: Color32::from_rgb(0xCB, 0x4B, 0x16),
+    number: Color32::from_rgb(0xD3, 0x36, 0x82),
+    comment: Color32::from_rgb(0x58, 0x6E, 0x75),
+    doc_comment: Color32::from_rgb(0x58, 0x6E, 0x75),
+    attribute: Color32::from_rgb(0xB5, 0x89, 0x00),
+    operator: Color32::from_rgb(0x85, 0x99, 0x00),
+    punctuation: Color32::from_rgb(0x83, 0x94, 0x96),
+    error: Color32::from_rgb(0xDC, 0x32, 0x2F),
+};
+
+pub const SOLARIZED_LIGHT: EditorPalette = EditorPalette {
+    background: Color32::from_rgb(0xFD, 0xF6, 0xE3),
+    foreground: Color32::from_rgb(0x65, 0x7B, 0x83),
+    selection: Color32::from_rgb(0xEE, 0xE8, 0xD5),
+    occurrence: Color32::from_rgba_premultiplied(180, 214, 180, 120),
+    search: LIGHT_SEARCH,
+    search_current: LIGHT_SEARCH_CURRENT,
+    caret: Color32::from_rgb(0x07, 0x36, 0x42),
+    gutter_bg: Color32::from_rgb(0xEE, 0xE8, 0xD5),
+    gutter_fg: Color32::from_rgb(0x93, 0xA1, 0xA1),
+    gutter_fg_active: Color32::from_rgb(0x07, 0x36, 0x42),
+    mark_added: Color32::from_rgb(0x85, 0x99, 0x00),
+    mark_modified: Color32::from_rgb(0x26, 0x8B, 0xD2),
+    mark_deleted: Color32::from_rgb(0xDC, 0x32, 0x2F),
+    keyword: Color32::from_rgb(0x85, 0x99, 0x00),
+    type_: Color32::from_rgb(0xB5, 0x89, 0x00),
+    function: Color32::from_rgb(0x26, 0x8B, 0xD2),
+    variable: Color32::from_rgb(0x65, 0x7B, 0x83),
+    constant: Color32::from_rgb(0xCB, 0x4B, 0x16),
+    string: Color32::from_rgb(0x2A, 0xA1, 0x98),
+    escape: Color32::from_rgb(0xCB, 0x4B, 0x16),
+    number: Color32::from_rgb(0xD3, 0x36, 0x82),
+    comment: Color32::from_rgb(0x93, 0xA1, 0xA1),
+    doc_comment: Color32::from_rgb(0x93, 0xA1, 0xA1),
+    attribute: Color32::from_rgb(0xB5, 0x89, 0x00),
+    operator: Color32::from_rgb(0x85, 0x99, 0x00),
+    punctuation: Color32::from_rgb(0x65, 0x7B, 0x83),
+    error: Color32::from_rgb(0xDC, 0x32, 0x2F),
+};
+
+pub const GITHUB_DARK: EditorPalette = EditorPalette {
+    background: Color32::from_rgb(0x0D, 0x11, 0x17),
+    foreground: Color32::from_rgb(0xC9, 0xD1, 0xD9),
+    selection: Color32::from_rgb(0x26, 0x4F, 0x78),
+    occurrence: Color32::from_rgba_premultiplied(46, 74, 46, 90),
+    search: DARK_SEARCH,
+    search_current: DARK_SEARCH_CURRENT,
+    caret: Color32::from_rgb(0xF0, 0xF6, 0xFC),
+    gutter_bg: Color32::from_rgb(0x0D, 0x11, 0x17),
+    gutter_fg: Color32::from_rgb(0x8B, 0x94, 0x9E),
+    gutter_fg_active: Color32::from_rgb(0xF0, 0xF6, 0xFC),
+    mark_added: Color32::from_rgb(0x3F, 0xB9, 0x50),
+    mark_modified: Color32::from_rgb(0x58, 0xA6, 0xFF),
+    mark_deleted: Color32::from_rgb(0xF8, 0x51, 0x49),
+    keyword: Color32::from_rgb(0xFF, 0x7B, 0x72),
+    type_: Color32::from_rgb(0xFF, 0xA6, 0x57),
+    function: Color32::from_rgb(0xD2, 0xA8, 0xFF),
+    variable: Color32::from_rgb(0xFF, 0xA6, 0x57),
+    constant: Color32::from_rgb(0x79, 0xC0, 0xFF),
+    string: Color32::from_rgb(0xA5, 0xD6, 0xFF),
+    escape: Color32::from_rgb(0x79, 0xC0, 0xFF),
+    number: Color32::from_rgb(0x79, 0xC0, 0xFF),
+    comment: Color32::from_rgb(0x8B, 0x94, 0x9E),
+    doc_comment: Color32::from_rgb(0x8B, 0x94, 0x9E),
+    attribute: Color32::from_rgb(0x79, 0xC0, 0xFF),
+    operator: Color32::from_rgb(0xFF, 0x7B, 0x72),
+    punctuation: Color32::from_rgb(0xC9, 0xD1, 0xD9),
+    error: Color32::from_rgb(0xF8, 0x51, 0x49),
+};
+
+/// Resolve the chosen editor scheme, consulting the interface theme only for `Auto`.
+pub fn palette_of(choice: EditorTheme, interface: Theme) -> EditorPalette {
+    match choice {
+        EditorTheme::Auto => match interface {
+            Theme::Dark => DARK,
+            Theme::Light => LIGHT,
+        },
+        EditorTheme::Dark => DARK,
+        EditorTheme::Light => LIGHT,
+        EditorTheme::Monokai => MONOKAI,
+        EditorTheme::Dracula => DRACULA,
+        EditorTheme::OneDark => ONE_DARK,
+        EditorTheme::SolarizedDark => SOLARIZED_DARK,
+        EditorTheme::SolarizedLight => SOLARIZED_LIGHT,
+        EditorTheme::GithubDark => GITHUB_DARK,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_core::EditorTheme;
+
+    #[test]
+    fn an_explicit_editor_theme_is_independent_of_the_interface_theme() {
+        assert_eq!(palette_of(EditorTheme::Dark, Theme::Light), DARK);
+        assert_eq!(palette_of(EditorTheme::Light, Theme::Dark), LIGHT);
+        assert_eq!(palette_of(EditorTheme::Monokai, Theme::Light), MONOKAI);
+        assert_eq!(
+            palette_of(EditorTheme::GithubDark, Theme::Light),
+            GITHUB_DARK
+        );
+    }
+
+    #[test]
+    fn the_automatic_editor_theme_follows_the_interface() {
+        assert_eq!(palette_of(EditorTheme::Auto, Theme::Dark), DARK);
+        assert_eq!(palette_of(EditorTheme::Auto, Theme::Light), LIGHT);
+    }
+
+    #[test]
+    fn the_editor_colours_match_the_existing_dark_and_light_schemes() {
+        assert_eq!(DARK.background, Color32::from_rgb(0x15, 0x1D, 0x2B));
+        assert_eq!(LIGHT.background, Color32::WHITE);
+        assert_eq!(
+            DARK.token(TokenKind::Keyword),
+            Color32::from_rgb(197, 134, 192)
+        );
+        assert_eq!(
+            LIGHT.token(TokenKind::Keyword),
+            Color32::from_rgb(160, 32, 160)
+        );
+        assert_eq!(
+            DARK.token(TokenKind::String),
+            Color32::from_rgb(206, 145, 120)
+        );
+        assert_eq!(
+            LIGHT.token(TokenKind::String),
+            Color32::from_rgb(170, 60, 20)
+        );
+        assert_eq!(
+            DARK.token(TokenKind::Comment),
+            Color32::from_rgb(106, 153, 85)
+        );
+    }
+
+    #[test]
+    fn every_named_editor_theme_has_its_own_colours() {
+        let themes = [
+            EditorTheme::Dark,
+            EditorTheme::Light,
+            EditorTheme::Monokai,
+            EditorTheme::Dracula,
+            EditorTheme::OneDark,
+            EditorTheme::SolarizedDark,
+            EditorTheme::SolarizedLight,
+            EditorTheme::GithubDark,
+        ];
+        let mut backgrounds: Vec<Color32> = themes
+            .iter()
+            .map(|theme| palette_of(*theme, Theme::Dark).background)
+            .collect();
+        backgrounds.sort_by_key(|c| (c.r(), c.g(), c.b()));
+        backgrounds.dedup();
+        assert_eq!(
+            backgrounds.len(),
+            themes.len(),
+            "two schemes share a background"
+        );
+        for theme in themes {
+            let p = palette_of(theme, Theme::Dark);
+            assert_ne!(p.foreground, p.background, "{theme:?} has invisible text");
+            assert_ne!(
+                p.keyword, p.foreground,
+                "{theme:?} does not colour keywords"
+            );
+            assert_ne!(p.string, p.keyword, "{theme:?} does not separate strings");
+        }
+    }
+}

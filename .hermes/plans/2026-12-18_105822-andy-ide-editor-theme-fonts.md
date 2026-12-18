@@ -4,10 +4,15 @@
 > не менять; инлайновые `#[cfg(test)]` — зона `coder`, но ассерты не ослаблять. Перед правками —
 > сверить `git status` и не смешивать эту работу с незавершённой подготовкой релиза 0.5.1.
 >
-> **Состояние на 18.12.2026:** план составлен, **не начат**. Ветка `main`; локально впереди
-> `origin/main` на 1 коммит — `988f6b7 release(version): the workspace moves to 0.5.1` (подготовка
-> 0.5.1 остановлена, release notes и `RELEASE-COMMANDS.md` ещё не обновлены). Верхний уровень
-> `2c9aa33 feat(panels): wrap the header bands in rounded bubbles` уже в `origin/main`.
+> **Состояние на 18.12.2026:** план **выполнен** (см. коммит после задачи 6). Ветка `main`;
+> локально впереди `origin/main`: `988f6b7 release(version): the workspace moves to 0.5.1`,
+> `4c5d593 docs(plans): ...`, `7f7ed6c feat(ui): wrap all panel top blocks in bubbles` и коммит
+> этой доработки. Подготовка 0.5.1 остановлена, release notes и `RELEASE-COMMANDS.md` ещё не
+> обновлены.
+>
+> **Уточнение при реализации:** владелец попросил больше 5 встроенных тем — добавлены 8 именованных
+> схем (`Dark`, `Light`, `Monokai`, `Dracula`, `One Dark`, `Solarized Dark`, `Solarized Light`,
+> `GitHub Dark`) и `Auto` поверх них. Тест: 760 passed, 0 failed, 1 ignored в `andy-ide`.
 
 **Цель:** сделать цветовую схему редактора и шрифт редактора отдельными настройками, которые
 меняются независимо от темы/палитры остального интерфейса и от глобального масштаба окна, и
@@ -40,8 +45,8 @@
 
 Меняем:
 
-- `EditorTheme`: отдельный выбор схемы редактора (`Auto`, `Dark`, `Light` + запас на будущие
-  именованные схемы).
+- `EditorTheme`: отдельный выбор схемы редактора (`Auto`, `Dark`, `Light`, `Monokai`,
+  `Dracula`, `One Dark`, `Solarized Dark`, `Solarized Light`, `GitHub Dark`).
 - `EditorPalette`: все цвета текстовой области, gutter, выделения, поиска, каретки, меток git и
   цветов токенов; фон редактора становится полем палитры, а не `extreme_bg_color`.
 - `EditorFont`: отдельное семейство (`Hack`, `JetBrains Mono`, `Geist Mono`) и отдельный размер
@@ -343,7 +348,7 @@
 
 ## 7. Решения, принятые по умолчанию (если владелец ответит «по рекомендации»)
 
-- `EditorTheme::Auto` по умолчанию; явные `Dark`/`Light` не зависят от `config.theme`.
+- `EditorTheme::Auto` по умолчанию; 8 именованных встроенных схем не зависят от `config.theme`.
 - `EditorFont::Hack` по умолчанию; три встроенных семейства; глобальный `Monospace` не меняется.
 - `editor_font_size` = 13.0 logical points по умолчанию (после замера в задаче 0); диапазон
   8.0–32.0 с зажимом при загрузке.

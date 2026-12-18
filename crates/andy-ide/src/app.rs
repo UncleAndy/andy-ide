@@ -3945,12 +3945,11 @@ mod quick_open_and_theme_tests {
 
     #[test]
     fn the_light_theme_keeps_keywords_readable() {
-        use crate::editor::view::Palette;
-        use ide_core::Theme;
+        use crate::editor::theme::{DARK, LIGHT};
         use ide_syntax::TokenKind;
 
-        let dark = Palette::for_theme(Theme::Dark);
-        let light = Palette::for_theme(Theme::Light);
+        let dark = DARK;
+        let light = LIGHT;
         let keyword_dark = dark.token(TokenKind::Keyword);
         let keyword_light = light.token(TokenKind::Keyword);
 
