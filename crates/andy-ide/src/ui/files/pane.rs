@@ -873,6 +873,8 @@ impl Pane {
         let width = ui.max_rect().width();
         let widths = self.column_widths(ui, width);
         let font = TextStyle::Body.resolve(ui.style());
+        let rows_left = ui.max_rect().left();
+        let rows_top = ui.cursor().top();
 
         let mut area = egui::ScrollArea::vertical()
             .id_salt((id, "rows"))
@@ -959,26 +961,6 @@ impl Pane {
                                 Stroke::new(2.0, colors.marked),
                                 StrokeKind::Inside,
                             );
-                        }
-                        let mut boundary = rect.left();
-                        let mut has_column = false;
-                        for (index, shown) in [
-                            (0, true),
-                            (1, self.columns.size),
-                            (2, self.columns.modified),
-                            (3, self.columns.file_type),
-                        ] {
-                            if !shown {
-                                continue;
-                            }
-                            if has_column {
-                                painter.line_segment(
-                                    [pos2(boundary, rect.top()), pos2(boundary, rect.bottom())],
-                                    Stroke::new(1.0, colors.frame),
-                                );
-                            }
-                            boundary += widths[index];
-                            has_column = true;
                         }
                         if entry.hidden {
                             let alpha = if is_cursor && active || is_marked {
@@ -1080,6 +1062,31 @@ impl Pane {
             .inner;
         self.scroll_offset = response.state.clamped_offset().y;
         self.view_height = response.inner_rect.height();
+        if height > 0.0 {
+            let area = Rect::from_min_size(pos2(rows_left, rows_top), vec2(width, height))
+                .intersect(ui.clip_rect());
+            let painter = ui.painter().with_clip_rect(area);
+            let mut x = rows_left;
+            let mut has_column = false;
+            for (index, shown) in [
+                (0, true),
+                (1, self.columns.size),
+                (2, self.columns.modified),
+                (3, self.columns.file_type),
+            ] {
+                if !shown {
+                    continue;
+                }
+                if has_column {
+                    painter.line_segment(
+                        [pos2(x, rows_top), pos2(x, rows_top + height)],
+                        Stroke::new(1.0, colors.frame),
+                    );
+                }
+                x += widths[index];
+                has_column = true;
+            }
+        }
 
         if let Some((index, double, modifiers)) = click {
             output.clicked = true;
