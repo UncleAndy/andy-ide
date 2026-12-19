@@ -389,12 +389,22 @@ fn fast_worker(
         if truncated {
             buf.truncate(MAX_TEXT_BYTES);
         }
-        let binary = buf.iter().take(8192).any(|byte| *byte == 0);
+        let sample = &buf[..buf.len().min(8192)];
+        let controls = sample
+            .iter()
+            .filter(|&&byte| byte < 0x09 || (byte > 0x0d && byte < 0x20))
+            .count();
+        let known_binary = infer::get(&buf).is_some_and(|kind| {
+            let mime = kind.mime_type();
+            !(mime.starts_with("text/")
+                || mime.contains("xml")
+                || mime.contains("json")
+                || mime.contains("javascript")
+                || mime.contains("yaml"))
+        });
+        let binary = sample.contains(&0) || controls * 100 > sample.len() || known_binary;
         let text = if binary {
-            format!(
-                "Binary file ({size} bytes)\n\n{}",
-                hex_dump(&buf[..buf.len().min(MAX_HEX_BYTES)])
-            )
+            binary_preview(&buf, size)
         } else {
             text_preview(&buf, truncated)
         };
@@ -457,6 +467,191 @@ fn text_preview(bytes: &[u8], truncated: bool) -> String {
         text.push_str("\n… (preview truncated)");
     }
     text
+}
+
+fn binary_preview(bytes: &[u8], size: u64) -> String {
+    let inferred = infer::get(bytes);
+    let description = describe_binary(bytes, inferred.as_ref());
+    let mut text = format!("Binary file ({size} bytes)\nType: {description}\n");
+    if let Some(kind) = inferred {
+        text.push_str(&format!(
+            "MIME: {} (.{})\n",
+            kind.mime_type(),
+            kind.extension()
+        ));
+    }
+    text.push('\n');
+    text.push_str(&hex_dump(&bytes[..bytes.len().min(MAX_HEX_BYTES)]));
+    text
+}
+
+/// A short description in the spirit of `file(1)`: a few common formats get
+/// structure read from their headers, the rest come from magic numbers.
+fn describe_binary(bytes: &[u8], inferred: Option<&infer::Type>) -> String {
+    if let Some(description) = describe_elf(bytes) {
+        return description;
+    }
+    if let Some(description) = describe_pe(bytes) {
+        return description;
+    }
+    if let Some(description) = describe_macho(bytes) {
+        return description;
+    }
+    if bytes.starts_with(b"%PDF-") {
+        let rest = &bytes[5..];
+        let version: String = rest
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit() || **byte == b'.')
+            .map(|byte| *byte as char)
+            .collect();
+        if !version.is_empty() {
+            return format!("PDF document, version {version}");
+        }
+        return "PDF document".to_owned();
+    }
+    if let Some(kind) = inferred {
+        let mime = kind.mime_type();
+        let label = match mime {
+            "application/zip" => "Zip archive data",
+            "application/gzip" | "application/x-gzip" => "gzip compressed data",
+            "application/x-bzip2" => "bzip2 compressed data",
+            "application/x-xz" => "XZ compressed data",
+            "application/zstd" => "Zstandard compressed data",
+            "application/x-7z-compressed" => "7-zip archive data",
+            "application/x-rar-compressed" | "application/vnd.rar" => "RAR archive data",
+            "application/x-sqlite3" => "SQLite database",
+            "application/wasm" => "WebAssembly (wasm) binary module",
+            "application/java-vm" => "compiled Java class data",
+            "application/x-executable" => "ELF executable",
+            "application/x-sharedlib" => "ELF shared object",
+            "application/x-object" => "ELF relocatable",
+            "application/x-elf" => "ELF file",
+            _ => return format!("{mime} (.{})", kind.extension()),
+        };
+        return label.to_owned();
+    }
+    "data".to_owned()
+}
+
+fn describe_elf(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 20 || &bytes[0..4] != b"\x7fELF" {
+        return None;
+    }
+    let class = match bytes[4] {
+        1 => "32-bit",
+        2 => "64-bit",
+        _ => "unknown-width",
+    };
+    let big_endian = bytes[5] == 2;
+    let read16 = |offset: usize| -> u16 {
+        if big_endian {
+            u16::from_be_bytes([bytes[offset], bytes[offset + 1]])
+        } else {
+            u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+        }
+    };
+    let kind = match read16(16) {
+        1 => "relocatable",
+        2 => "executable",
+        3 => "shared object",
+        4 => "core file",
+        _ => "file",
+    };
+    let machine = match read16(18) {
+        0 => "no machine",
+        3 => "Intel 80386",
+        8 => "MIPS",
+        20 => "PowerPC",
+        21 => "PowerPC64",
+        22 => "IBM S/390",
+        40 => "ARM",
+        62 => "x86-64",
+        183 => "ARM aarch64",
+        243 => "RISC-V",
+        _ => "unknown architecture",
+    };
+    let endian = if big_endian { "MSB" } else { "LSB" };
+    Some(format!("ELF {class} {endian} {kind}, {machine}"))
+}
+
+fn describe_pe(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 64 || &bytes[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_offset =
+        u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+    if pe_offset.checked_add(24)? > bytes.len() || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0" {
+        return None;
+    }
+    let machine = u16::from_le_bytes([bytes[pe_offset + 4], bytes[pe_offset + 5]]);
+    let optional_magic = u16::from_le_bytes([bytes[pe_offset + 24], bytes[pe_offset + 25]]);
+    let width = match optional_magic {
+        0x10b => "PE32",
+        0x20b => "PE32+",
+        _ => "PE",
+    };
+    let machine = match machine {
+        0x14c => "Intel 80386",
+        0x8664 => "x86-64",
+        0xaa64 => "ARM64",
+        0x1c0 => "ARM",
+        _ => "unknown architecture",
+    };
+    Some(format!("{width} executable, {machine}, for MS Windows"))
+}
+
+fn describe_macho(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 16 {
+        return None;
+    }
+    let (big_endian, is_64, is_fat) = match &bytes[0..4] {
+        [0xfe, 0xed, 0xfa, 0xce] => (true, false, false),
+        [0xce, 0xfa, 0xed, 0xfe] => (false, false, false),
+        [0xfe, 0xed, 0xfa, 0xcf] => (true, true, false),
+        [0xcf, 0xfa, 0xed, 0xfe] => (false, true, false),
+        [0xca, 0xfe, 0xba, 0xbe] | [0xbe, 0xba, 0xfe, 0xca] => (true, false, true),
+        _ => return None,
+    };
+    if is_fat {
+        return Some("Mach-O universal binary".to_owned());
+    }
+    let read32 = |offset: usize| -> u32 {
+        if big_endian {
+            u32::from_be_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ])
+        } else {
+            u32::from_le_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ])
+        }
+    };
+    let cpu = read32(4);
+    let kind = match read32(12) {
+        1 => "object",
+        2 => "executable",
+        6 => "dylib",
+        10 => "bundle",
+        0 => "core file",
+        _ => "file",
+    };
+    let arch = match cpu {
+        7 => "i386",
+        0x0100_0007 => "x86_64",
+        12 => "arm",
+        0x0100_000c => "arm64",
+        18 => "ppc",
+        0x0100_0012 => "ppc64",
+        _ => "unknown architecture",
+    };
+    let width = if is_64 { "64-bit" } else { "32-bit" };
+    Some(format!("Mach-O {width} {kind} {arch}"))
 }
 
 fn hex_dump(bytes: &[u8]) -> String {
@@ -589,6 +784,27 @@ mod tests {
             Content::Text(text) => assert!(text.contains("first\nsecond"), "{text}"),
             _ => panic!("the text preview did not arrive"),
         }
+    }
+
+    #[test]
+    fn binary_files_report_a_file_like_type() {
+        let mut elf = vec![0u8; 64];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[16] = 2;
+        elf[18] = 62;
+        let text = binary_preview(&elf, 64);
+        assert!(
+            text.contains("Type: ELF 64-bit LSB executable, x86-64"),
+            "{text}"
+        );
+        assert!(text.contains("MIME: application/"), "{text}");
+        assert!(text.contains("00000000"), "{text}");
+
+        let pdf = binary_preview(b"%PDF-1.7\n", 8);
+        assert!(pdf.contains("Type: PDF document, version 1.7"), "{pdf}");
+        assert!(pdf.contains("MIME: application/pdf (.pdf)"), "{pdf}");
     }
 
     #[test]
