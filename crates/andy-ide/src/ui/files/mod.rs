@@ -26,6 +26,7 @@ use preview::PreviewPane;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilesAction {
     OpenFile(PathBuf),
+    External(PathBuf),
     OpenTerminal(PathBuf),
 }
 
@@ -731,7 +732,13 @@ impl Files {
             self.activate(index);
         }
         match self.active_pane().enter() {
-            EnterResult::OpenFile(path) => Some(FilesAction::OpenFile(path)),
+            EnterResult::OpenFile(path) => {
+                if preview::is_text_path(&path) {
+                    Some(FilesAction::OpenFile(path))
+                } else {
+                    Some(FilesAction::External(path))
+                }
+            }
             EnterResult::Navigated | EnterResult::Nothing => None,
         }
     }
@@ -1333,6 +1340,49 @@ pub fn short_path(path: &Path) -> String {
     text
 }
 
+/// Opens a non-text file with the desktop's associated application.
+pub fn open_with_system(path: &Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", ""]).arg(path);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(path);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(path);
+        command
+    };
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = (path, Command, Stdio);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "opening files with system associations is not supported on this platform",
+        ));
+    }
+    #[cfg(any(unix, target_os = "windows"))]
+    {
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+}
+
 /// The panel entry point used by the dock's [`TabViewer`].
 pub fn panel(ui: &mut Ui, state: &mut AppState) {
     let header_height = state.config.header_height;
@@ -1349,6 +1399,15 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
                 state.editor_asked = true;
                 state.pending.push(Action::OpenFile(path));
             }
+            FilesAction::External(path) => match open_with_system(&path) {
+                Ok(()) => {
+                    state.files.status =
+                        format!("Opened with the system application: {}", short_path(&path));
+                }
+                Err(error) => {
+                    state.files.status = format!("Could not open {}: {error}", short_path(&path));
+                }
+            },
             FilesAction::OpenTerminal(path) => {
                 state.terminal.open_pane_at(&path);
                 state.terminal_asked = true;
@@ -1541,6 +1600,31 @@ mod tests {
         assert_eq!(
             fs::read_to_string(project.path().join("out/folder/hello.txt")).unwrap(),
             "hello"
+        );
+    }
+
+    #[test]
+    fn entering_binary_files_uses_system_associations() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(project.path().join("note.txt"), "hello").unwrap();
+        fs::write(project.path().join("blob.dat"), [0u8, 1, 2, 3, 4]).unwrap();
+        fs::write(project.path().join("picture.png"), "not really a png").unwrap();
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        assert!(files.panes[0].select_name("note.txt"));
+        assert_eq!(
+            files.enter(0),
+            Some(FilesAction::OpenFile(project.path().join("note.txt")))
+        );
+        assert!(files.panes[0].select_name("blob.dat"));
+        assert_eq!(
+            files.enter(0),
+            Some(FilesAction::External(project.path().join("blob.dat")))
+        );
+        assert!(files.panes[0].select_name("picture.png"));
+        assert_eq!(
+            files.enter(0),
+            Some(FilesAction::External(project.path().join("picture.png")))
         );
     }
 }

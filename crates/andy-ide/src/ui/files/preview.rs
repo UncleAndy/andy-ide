@@ -464,19 +464,7 @@ fn fast_worker(
             buf.truncate(MAX_TEXT_BYTES);
         }
         let sample = &buf[..buf.len().min(8192)];
-        let controls = sample
-            .iter()
-            .filter(|&&byte| byte < 0x09 || (byte > 0x0d && byte < 0x20))
-            .count();
-        let known_binary = infer::get(&buf).is_some_and(|kind| {
-            let mime = kind.mime_type();
-            !(mime.starts_with("text/")
-                || mime.contains("xml")
-                || mime.contains("json")
-                || mime.contains("javascript")
-                || mime.contains("yaml"))
-        });
-        let binary = sample.contains(&0) || controls * 100 > sample.len() || known_binary;
+        let binary = binary_sample(sample);
         let text = if binary {
             binary_preview(&buf, size)
         } else {
@@ -506,6 +494,42 @@ fn full_worker(full_rx: Receiver<(u64, Vec<u8>)>, res_tx: Sender<Response>) {
             });
         }
     }
+}
+
+fn binary_sample(sample: &[u8]) -> bool {
+    let controls = sample
+        .iter()
+        .filter(|&&byte| byte < 0x09 || (byte > 0x0d && byte < 0x20))
+        .count();
+    let known_binary = infer::get(sample).is_some_and(|kind| {
+        let mime = kind.mime_type();
+        !(mime.starts_with("text/")
+            || mime.contains("xml")
+            || mime.contains("json")
+            || mime.contains("javascript")
+            || mime.contains("yaml"))
+    });
+    sample.contains(&0) || controls * 100 > sample.len() || known_binary
+}
+
+/// Whether Enter on this file should open it in the text editor.
+pub(super) fn is_text_path(path: &Path) -> bool {
+    if is_video_path(path)
+        || is_pdf_path(path)
+        || is_audio_path(path)
+        || is_image_path(path)
+        || ide_files::is_archive(path)
+    {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return true;
+    };
+    let mut sample = [0u8; 8192];
+    let Ok(read) = file.read(&mut sample) else {
+        return true;
+    };
+    !binary_sample(&sample[..read])
 }
 
 fn looks_like_transport_stream(path: &Path) -> bool {
