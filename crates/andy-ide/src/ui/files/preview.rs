@@ -26,6 +26,7 @@ use egui::{
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::tag::ItemValue;
 
+use super::model_info;
 use super::pane::pretty_path;
 use super::theme::PaneColors;
 
@@ -335,6 +336,13 @@ fn fast_worker(
             });
             continue;
         }
+        if let Some(text) = model_info::model_preview(
+            path,
+            std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
+        ) {
+            let _ = res_tx.send(Response::Text { id, text });
+            continue;
+        }
         if is_video_path(path) {
             let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
             let text = video_preview(path, size);
@@ -514,7 +522,8 @@ fn binary_sample(sample: &[u8]) -> bool {
 
 /// Whether Enter on this file should open it in the text editor.
 pub(super) fn is_text_path(path: &Path) -> bool {
-    if is_video_path(path)
+    if model_info::is_model_path(path)
+        || is_video_path(path)
         || is_pdf_path(path)
         || is_audio_path(path)
         || is_image_path(path)

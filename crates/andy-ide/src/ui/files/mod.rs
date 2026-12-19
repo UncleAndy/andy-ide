@@ -3,6 +3,7 @@
 //! The panel is a place in the window, not a document: its panes keep their
 //! directories, cursors and marks while it is behind another tab or put away.
 
+mod model_info;
 pub mod pane;
 mod preview;
 pub mod theme;
