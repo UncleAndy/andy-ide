@@ -13,7 +13,7 @@ use std::time::Duration;
 use egui::Ui;
 use ide_core::{HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, Workspace};
 use ide_files::ops::{self, ConflictChoice, ConflictPolicy, OpHandle, OpMessage, Progress};
-use ide_files::{Columns, SortMode};
+use ide_files::{Columns, SortMode, format_size};
 
 use crate::state::{Action, AppState};
 use pane::{EnterResult, Pane};
@@ -39,7 +39,35 @@ pub struct SavedFiles {
     pub panes: [SavedPane; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransferKind {
+    Copy,
+    Move,
+}
+
+impl TransferKind {
+    fn label(self) -> &'static str {
+        match self {
+            TransferKind::Copy => "Copy",
+            TransferKind::Move => "Move",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            TransferKind::Copy => "Copying",
+            TransferKind::Move => "Moving",
+        }
+    }
+}
+
 enum FilesDialog {
+    Transfer {
+        kind: TransferKind,
+        sources: Vec<PathBuf>,
+        target: String,
+        focus: bool,
+    },
     MkDir {
         name: String,
         focus: bool,
@@ -434,9 +462,6 @@ impl Files {
             if input.consume_key(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::A) {
                 unmark_all = true;
             }
-            if input.consume_key(Modifiers::NONE, Key::F5) {
-                refresh = true;
-            }
         });
 
         if next_pane {
@@ -508,29 +533,48 @@ impl Files {
     }
 
     fn begin_copy(&mut self) {
-        let sources = self.panes[self.active].selection();
-        if sources.is_empty() {
-            self.status = "Nothing selected".to_owned();
-            return;
-        }
-        let target = self.panes[1 - self.active].path.clone();
-        self.start_op(
-            ops::spawn_copy_with(sources, target, ConflictPolicy::Ask),
-            "Copying",
-        );
+        self.begin_transfer(TransferKind::Copy);
     }
 
     fn begin_move(&mut self) {
+        self.begin_transfer(TransferKind::Move);
+    }
+
+    fn begin_transfer(&mut self, kind: TransferKind) {
         let sources = self.panes[self.active].selection();
         if sources.is_empty() {
             self.status = "Nothing selected".to_owned();
             return;
         }
         let target = self.panes[1 - self.active].path.clone();
-        self.start_op(
-            ops::spawn_move_with(sources, target, ConflictPolicy::Ask),
-            "Moving",
-        );
+        self.dialog = Some(FilesDialog::Transfer {
+            kind,
+            sources,
+            target: target.display().to_string(),
+            focus: true,
+        });
+    }
+
+    /// Starts the copy/move the confirmation dialog asked for. Returns false
+    /// when the target is empty, leaving the dialog open for another try.
+    fn start_transfer(
+        &mut self,
+        kind: TransferKind,
+        sources: Vec<PathBuf>,
+        target: String,
+    ) -> bool {
+        let target = target.trim();
+        if target.is_empty() {
+            self.status = "the target is empty".to_owned();
+            return false;
+        }
+        let target = expand_tilde(target);
+        let handle = match kind {
+            TransferKind::Copy => ops::spawn_copy_with(sources, target, ConflictPolicy::Ask),
+            TransferKind::Move => ops::spawn_move_with(sources, target, ConflictPolicy::Ask),
+        };
+        self.start_op(handle, kind.title());
+        true
     }
 
     fn begin_delete(&mut self) {
@@ -727,17 +771,42 @@ impl Files {
             egui::Window::new(&op.title)
                 .collapsible(false)
                 .resizable(false)
-                .default_width(380.0)
+                .default_width(440.0)
                 .show(ui.ctx(), |ui| {
-                    let total = progress.total_items.max(1);
-                    let done = progress.done_items;
-                    ui.add(egui::ProgressBar::new(done as f32 / total as f32).show_percentage());
+                    let items_ratio = if progress.total_items == 0 {
+                        0.0
+                    } else {
+                        (progress.done_items as f32 / progress.total_items as f32).clamp(0.0, 1.0)
+                    };
+                    let bytes_ratio = if progress.total_bytes == 0 {
+                        0.0
+                    } else {
+                        (progress.done_bytes as f32 / progress.total_bytes as f32).clamp(0.0, 1.0)
+                    };
+                    ui.label(format!(
+                        "Files: {} / {}",
+                        progress.done_items, progress.total_items
+                    ));
+                    ui.add(egui::ProgressBar::new(items_ratio).show_percentage());
+                    ui.label(format!(
+                        "Size: {} / {}",
+                        format_size(progress.done_bytes),
+                        format_size(progress.total_bytes)
+                    ));
+                    ui.add(egui::ProgressBar::new(bytes_ratio).show_percentage());
                     if !progress.current_file.is_empty() {
-                        ui.label(&progress.current_file);
+                        ui.add_space(4.0);
+                        ui.label("Current file:");
+                        ui.weak(&progress.current_file);
                     }
-                    if let Some(error) = op.errors.last() {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    if !op.errors.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(format!("Errors: {}", op.errors.len()));
+                        if let Some(error) = op.errors.last() {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
                     }
+                    ui.add_space(4.0);
                     if ui.button("Cancel").clicked() {
                         cancel = true;
                     }
@@ -755,7 +824,44 @@ impl Files {
         let mut create = None;
         let mut delete = None;
         let mut rename = None;
+        let mut transfer = None;
         match dialog {
+            FilesDialog::Transfer {
+                kind,
+                sources,
+                target,
+                focus,
+            } => {
+                egui::Window::new(kind.label())
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(480.0)
+                    .show(ui.ctx(), |ui| {
+                        ui.label(format!("{} item(s)", sources.len()));
+                        for source in sources.iter().take(6) {
+                            ui.weak(short_path(source));
+                        }
+                        if sources.len() > 6 {
+                            ui.weak(format!("... and {} more", sources.len() - 6));
+                        }
+                        ui.add_space(6.0);
+                        ui.label("To");
+                        let response = ui.text_edit_singleline(target);
+                        if *focus {
+                            response.request_focus();
+                            *focus = false;
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button(kind.label()).clicked() {
+                                transfer = Some((*kind, sources.clone(), target.clone()));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+            }
             FilesDialog::MkDir { name, focus } => {
                 egui::Window::new("New folder")
                     .collapsible(false)
@@ -826,7 +932,9 @@ impl Files {
                     });
             }
         }
-        if let Some(name) = create {
+        if let Some((kind, sources, target)) = transfer {
+            self.start_transfer(kind, sources, target);
+        } else if let Some(name) = create {
             self.do_mkdir(&name);
         } else if let Some(paths) = delete {
             self.do_delete(paths);
@@ -836,6 +944,20 @@ impl Files {
             self.dialog = None;
         }
     }
+}
+
+fn expand_tilde(text: &str) -> PathBuf {
+    if let Some(rest) = text.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    if text == "~"
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home);
+    }
+    PathBuf::from(text)
 }
 
 /// A path shortened for the panel's top band.
@@ -941,6 +1063,18 @@ mod tests {
     }
 
     #[test]
+    fn copy_asks_for_confirmation_before_starting() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(project.path().join("a.txt"), "hello").unwrap();
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        files.panes[0].select_name("a.txt");
+        files.begin_copy();
+        assert!(matches!(files.dialog, Some(FilesDialog::Transfer { .. })));
+        assert!(files.op.is_none(), "Copy started before confirmation");
+    }
+
+    #[test]
     fn renaming_a_file_changes_its_name() {
         let project = tempfile::tempdir().unwrap();
         fs::write(project.path().join("a.txt"), "hello").unwrap();
@@ -972,6 +1106,16 @@ mod tests {
             .navigate(&project.path().join("out"), None)
             .unwrap();
         files.begin_copy();
+        let Some(FilesDialog::Transfer {
+            kind,
+            sources,
+            target,
+            ..
+        }) = files.dialog.take()
+        else {
+            panic!("Copy did not ask for confirmation");
+        };
+        assert!(files.start_transfer(kind, sources, target));
         for _ in 0..100 {
             files.poll();
             if files.op.is_none() {
