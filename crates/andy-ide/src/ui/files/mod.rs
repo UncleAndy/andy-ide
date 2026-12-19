@@ -114,6 +114,12 @@ struct RunningConflict {
     reply: Sender<ConflictChoice>,
 }
 
+/// An external "open with system application" request still being handed off.
+struct OpeningFile {
+    path: PathBuf,
+    result: std::sync::mpsc::Receiver<Result<(), String>>,
+}
+
 pub struct Files {
     pub panes: [Pane; 2],
     pub active: usize,
@@ -128,6 +134,8 @@ pub struct Files {
     dialog: Option<FilesDialog>,
     /// F3 preview shown in the pane opposite the active one.
     preview: Option<PreviewPane>,
+    /// Set while the system opener is starting the associated application.
+    opening: Option<OpeningFile>,
 }
 
 impl Default for Files {
@@ -171,6 +179,7 @@ impl Files {
             conflict: None,
             dialog: None,
             preview: None,
+            opening: None,
         }
     }
 
@@ -364,6 +373,51 @@ impl Files {
         .inner
     }
 
+    /// Starts opening a non-text file with the desktop's associated application.
+    pub fn begin_open_external(&mut self, path: PathBuf) {
+        let (sender, result) = std::sync::mpsc::channel();
+        let target = path.clone();
+        std::thread::spawn(move || {
+            let outcome = open_with_system(&target).map_err(|error| error.to_string());
+            let _ = sender.send(outcome);
+        });
+        self.status.clear();
+        self.opening = Some(OpeningFile { path, result });
+    }
+
+    fn poll_opening(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(opening) = self.opening.as_ref() else {
+            return;
+        };
+        match opening.result.try_recv() {
+            Ok(outcome) => {
+                let path = opening.path.clone();
+                self.opening = None;
+                match outcome {
+                    Ok(()) => {
+                        self.status =
+                            format!("Opened with the system application: {}", short_path(&path));
+                    }
+                    Err(error) => {
+                        self.status = format!("Could not open {}: {error}", short_path(&path));
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+            Err(TryRecvError::Disconnected) => {
+                let path = opening.path.clone();
+                self.opening = None;
+                self.status = format!(
+                    "Could not open {}: the system opener went away",
+                    short_path(&path)
+                );
+            }
+        }
+    }
+
     fn show_inner(
         &mut self,
         ui: &mut Ui,
@@ -373,9 +427,14 @@ impl Files {
         line_color: Option<[u8; 3]>,
     ) -> Option<FilesAction> {
         self.poll();
+        self.poll_opening(ui.ctx());
         if self.op.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
+        let opening_label = self
+            .opening
+            .as_ref()
+            .map(|opening| short_path(&opening.path));
 
         let header_height = f32::from(header_height.clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX));
         let panel_rect = ui.max_rect();
@@ -393,7 +452,11 @@ impl Files {
                     self.panes[active].set_show_hidden(show_hidden);
                     self.settings_changed = true;
                 }
-                if !self.status.is_empty() {
+                if let Some(label) = opening_label {
+                    ui.separator();
+                    ui.add(egui::Spinner::new());
+                    ui.weak(format!("Opening {label}…"));
+                } else if !self.status.is_empty() {
                     ui.separator();
                     ui.weak(&self.status);
                 }
@@ -1376,10 +1439,14 @@ pub fn open_with_system(path: &Path) -> std::io::Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
+        let status = child.wait()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "the system opener exited with {status}"
+            )))
+        }
     }
 }
 
@@ -1399,15 +1466,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
                 state.editor_asked = true;
                 state.pending.push(Action::OpenFile(path));
             }
-            FilesAction::External(path) => match open_with_system(&path) {
-                Ok(()) => {
-                    state.files.status =
-                        format!("Opened with the system application: {}", short_path(&path));
-                }
-                Err(error) => {
-                    state.files.status = format!("Could not open {}: {error}", short_path(&path));
-                }
-            },
+            FilesAction::External(path) => state.files.begin_open_external(path),
             FilesAction::OpenTerminal(path) => {
                 state.terminal.open_pane_at(&path);
                 state.terminal_asked = true;
@@ -1626,5 +1685,33 @@ mod tests {
             files.enter(0),
             Some(FilesAction::External(project.path().join("picture.png")))
         );
+    }
+
+    #[test]
+    fn an_external_open_keeps_the_spinner_until_the_opener_finishes() {
+        let ctx = egui::Context::default();
+        let mut files = Files::new();
+        let (sender, result) = std::sync::mpsc::channel();
+        files.opening = Some(OpeningFile {
+            path: PathBuf::from("/tmp/demo.bin"),
+            result,
+        });
+        files.poll_opening(&ctx);
+        assert!(files.opening.is_some());
+        sender.send(Ok(())).unwrap();
+        files.poll_opening(&ctx);
+        assert!(files.opening.is_none());
+        assert!(files.status.contains("Opened with the system application"));
+
+        let (sender, result) = std::sync::mpsc::channel();
+        files.opening = Some(OpeningFile {
+            path: PathBuf::from("/tmp/demo.bin"),
+            result,
+        });
+        sender.send(Err("no association".to_owned())).unwrap();
+        files.poll_opening(&ctx);
+        assert!(files.opening.is_none());
+        assert!(files.status.contains("Could not open"));
+        assert!(files.status.contains("no association"));
     }
 }
