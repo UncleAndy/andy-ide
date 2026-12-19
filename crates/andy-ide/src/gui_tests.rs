@@ -7408,6 +7408,52 @@ mod the_settings {
     }
 
     #[test]
+    fn the_files_colours_are_chosen_in_settings() {
+        let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+        gui.settle();
+        gui.app_mut()
+            .state
+            .settings
+            .open_at(Some(crate::ui::settings::Section::Files));
+        gui.settle();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.config.files_theme,
+            ide_core::FilesTheme::Auto
+        );
+        gui.harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "File manager theme")
+            .click();
+        gui.settle();
+        gui.harness.get_by_label("MC Dark").click();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.config.files_theme,
+            ide_core::FilesTheme::McDark
+        );
+        assert_eq!(
+            gui.app().state.config.theme,
+            ide_core::Theme::Dark,
+            "choosing the file manager scheme changed the interface theme"
+        );
+        assert_eq!(
+            gui.app().state.config.editor_theme,
+            ide_core::EditorTheme::Auto,
+            "choosing the file manager scheme changed the editor scheme"
+        );
+        let written = written_config(&gui);
+        assert!(written.contains("files_theme = \"McDark\""), "{written}");
+
+        gui.harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "File manager theme")
+            .click();
+        gui.settle();
+        gui.harness.get_by_label("MC").click();
+        gui.settle();
+        assert_eq!(gui.app().state.config.files_theme, ide_core::FilesTheme::Mc);
+    }
+
+    #[test]
     fn the_inner_tabs_block_takes_the_chosen_height_and_centres_its_tabs() {
         let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
         gui.settle();

@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use egui::Ui;
-use ide_core::{HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, Workspace};
+use ide_core::{FilesTheme, HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, Workspace};
 use ide_files::ops::{self, ConflictChoice, ConflictPolicy, OpHandle, OpMessage, Progress};
 use ide_files::{Columns, SortMode, format_size};
 
@@ -273,7 +273,12 @@ impl Files {
 
     /// Draws the panel. The caller applies the returned action after the frame,
     /// because opening a file may need to bring the editor to the front.
-    pub fn show(&mut self, ui: &mut Ui, header_height: u8) -> Option<FilesAction> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        header_height: u8,
+        files_theme: FilesTheme,
+    ) -> Option<FilesAction> {
         self.poll();
         if self.op.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -304,7 +309,7 @@ impl Files {
         );
         let body_height =
             (ui.available_height() - bar_height - ui.spacing().item_spacing.y).max(0.0);
-        let colors = theme::pane_colors(ui);
+        let colors = theme::pane_colors(ui, files_theme);
         let active = self.active;
         let mut outputs = Vec::with_capacity(2);
         ui.allocate_ui_with_layout(
@@ -1148,7 +1153,10 @@ pub fn short_path(path: &Path) -> String {
 /// The panel entry point used by the dock's [`TabViewer`].
 pub fn panel(ui: &mut Ui, state: &mut AppState) {
     let header_height = state.config.header_height;
-    if let Some(action) = state.files.show(ui, header_height) {
+    if let Some(action) = state
+        .files
+        .show(ui, header_height, state.config.files_theme)
+    {
         match action {
             FilesAction::OpenFile(path) => {
                 state.editor_asked = true;

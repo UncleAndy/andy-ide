@@ -15,9 +15,9 @@ use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 use crate::state::{AppState, DEFAULT_FONT_SIZE};
 use crate::ui::Tab;
 use ide_core::{
-    EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorFont, EditorTheme, HEADER_HEIGHT_MAX,
-    HEADER_HEIGHT_MIN, INNER_TABS_HEIGHT_MAX, INNER_TABS_HEIGHT_MIN, TABS_HEIGHT_MAX,
-    TABS_HEIGHT_MIN,
+    EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorFont, EditorTheme, FilesTheme,
+    HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, INNER_TABS_HEIGHT_MAX, INNER_TABS_HEIGHT_MIN,
+    TABS_HEIGHT_MAX, TABS_HEIGHT_MIN,
 };
 
 /// The sizes the dialog offers by hand. Every press lands on one of them, never between two: a slider
@@ -31,6 +31,7 @@ pub const SCALE_STOPS: [f32; 7] = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0];
 pub enum Section {
     View,
     Editor,
+    Files,
     Panels,
     Tools,
     Agent,
@@ -39,9 +40,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::View,
         Section::Editor,
+        Section::Files,
         Section::Panels,
         Section::Tools,
         Section::Agent,
@@ -53,6 +55,7 @@ impl Section {
         match self {
             Section::View => "View",
             Section::Editor => "Editor",
+            Section::Files => "Files",
             Section::Panels => "Panels",
             Section::Tools => "Tools",
             Section::Agent => "Agents",
@@ -182,6 +185,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, dock: &mut egui_stack::Do
                 .show(ui, |ui| match section {
                     Section::View => view_section(ui, state, ctx),
                     Section::Editor => editor_section(ui, state),
+                    Section::Files => files_section(ui, state),
                     Section::Panels => panels_section(ui, state, dock),
                     Section::Tools => tools_section(ui, state),
                     Section::Agent => agent_section(ui, state),
@@ -462,6 +466,67 @@ fn editor_section(ui: &mut egui::Ui, state: &mut AppState) {
         }
         ui.label("between autosaves; zero is never");
     });
+}
+
+/// The Files manager's own colours, independent of the window and editor schemes.
+fn files_section(ui: &mut egui::Ui, state: &mut AppState) {
+    ui.label("Color scheme");
+    let mut files_theme = state.config.files_theme;
+    let theme_combo = egui::ComboBox::from_id_salt("files-theme")
+        .selected_text(files_theme.title())
+        .show_ui(ui, |ui| {
+            for candidate in FilesTheme::ALL {
+                ui.selectable_value(&mut files_theme, candidate, candidate.title());
+            }
+        });
+    theme_combo.response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "File manager theme");
+        info.current_text_value = Some(files_theme.title().to_owned());
+        info
+    });
+    if files_theme != state.config.files_theme {
+        state.config.files_theme = files_theme;
+        state.save_config();
+        ui.ctx().request_repaint();
+    }
+    ui.weak(
+        "Auto follows the interface Dark/Light choice; MC and MC Dark are the classic Midnight \
+         Commander palettes and stay fixed.",
+    );
+    ui.add_space(8.0);
+    ui.label("Preview");
+    let colors = crate::ui::files::theme::pane_colors(ui, files_theme);
+    egui::Frame::new()
+        .fill(colors.background)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Directory").color(colors.dir));
+                ui.label(egui::RichText::new("main.rs").color(colors.file));
+                ui.label(egui::RichText::new("run.sh").color(colors.exec));
+                ui.label(egui::RichText::new("link").color(colors.link));
+                ui.label(egui::RichText::new(".hidden").color(colors.hidden));
+            });
+            ui.horizontal_wrapped(|ui| {
+                egui::Frame::new()
+                    .fill(colors.selected_bg)
+                    .inner_margin(egui::Margin::same(2))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("marked").color(colors.selected_fg));
+                    });
+                egui::Frame::new()
+                    .fill(colors.cursor_bg)
+                    .inner_margin(egui::Margin::same(2))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("cursor").color(colors.cursor_fg));
+                    });
+                ui.label(egui::RichText::new("header").color(colors.header));
+            });
+        });
+    ui.add_space(8.0);
+    ui.weak(
+        "The colour scheme applies to both Files panes; the rest of the window keeps its theme.",
+    );
 }
 
 /// What the project remembers of the window: the panels, and how the tree and the preview behave.

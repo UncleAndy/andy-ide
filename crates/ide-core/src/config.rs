@@ -87,6 +87,31 @@ impl EditorTheme {
     }
 }
 
+/// The colour scheme of the Files manager, separate from the window and editor schemes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FilesTheme {
+    #[default]
+    Auto,
+    Mc,
+    McDark,
+}
+
+impl FilesTheme {
+    pub const ALL: [FilesTheme; 3] = [FilesTheme::Auto, FilesTheme::Mc, FilesTheme::McDark];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            FilesTheme::Auto => "Auto (follow interface)",
+            FilesTheme::Mc => "MC",
+            FilesTheme::McDark => "MC Dark",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == FilesTheme::Auto
+    }
+}
+
 /// Monospace family used by the editor independently of the interface's monospace font.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EditorFont {
@@ -211,6 +236,9 @@ pub struct Config {
     /// The editor's own colour scheme; independent of `theme` and `palette` unless `Auto`.
     #[serde(default, skip_serializing_if = "EditorTheme::is_default")]
     pub editor_theme: EditorTheme,
+    /// The Files manager's own colour scheme; independent of the window and editor unless `Auto`.
+    #[serde(default, skip_serializing_if = "FilesTheme::is_default")]
+    pub files_theme: FilesTheme,
     /// The editor's own monospace family.
     #[serde(default, skip_serializing_if = "EditorFont::is_default")]
     pub editor_font: EditorFont,
@@ -259,6 +287,7 @@ impl Default for Config {
             palette: ThemePalette::Agent,
             font_size: 14.0,
             editor_theme: EditorTheme::Auto,
+            files_theme: FilesTheme::Auto,
             editor_font: EditorFont::Hack,
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
             tab_width: 4,
@@ -356,9 +385,11 @@ mod editor_settings_tests {
     fn the_editor_settings_default_to_auto_hack_and_13_points() {
         let config = Config::default();
         assert_eq!(config.editor_theme, EditorTheme::Auto);
+        assert_eq!(config.files_theme, FilesTheme::Auto);
         assert_eq!(config.editor_font, EditorFont::Hack);
         assert_eq!(config.editor_font_size, DEFAULT_EDITOR_FONT_SIZE);
         assert_eq!(EditorTheme::ALL.len(), 15);
+        assert_eq!(FilesTheme::ALL.len(), 3);
         assert_eq!(EditorFont::ALL.len(), 3);
     }
 
@@ -387,5 +418,29 @@ mod editor_settings_tests {
         assert_eq!(again.editor_theme, EditorTheme::SolarizedLight);
         assert_eq!(again.editor_font, EditorFont::GeistMono);
         assert_eq!(again.editor_font_size, 18.5);
+    }
+}
+
+#[cfg(test)]
+mod files_theme_tests {
+    use super::*;
+
+    #[test]
+    fn the_files_theme_is_saved_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let changed = Config {
+            files_theme: FilesTheme::McDark,
+            ..Config::default()
+        };
+        changed.save(&path).unwrap();
+        let again = Config::load_or_default(&path);
+        assert_eq!(again.files_theme, FilesTheme::McDark);
+        assert_eq!(again.editor_theme, EditorTheme::Auto);
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("files_theme = \"Auto\"")
+        );
     }
 }

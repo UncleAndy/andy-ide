@@ -504,6 +504,7 @@ impl Pane {
         if background.clicked() || background.secondary_clicked() {
             output.clicked = true;
         }
+        ui.painter().rect_filled(full, 0.0, colors.background);
 
         self.header(ui, id, colors, &mut output);
         let footer_height = ui.text_style_height(&TextStyle::Body) + 8.0;
