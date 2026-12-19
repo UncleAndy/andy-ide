@@ -926,7 +926,7 @@ impl Pane {
     }
 }
 
-fn pretty_path(path: &Path) -> String {
+pub(super) fn pretty_path(path: &Path) -> String {
     let text = path.display().to_string();
     if let Some(home) = std::env::var_os("HOME") {
         let home = home.to_string_lossy();

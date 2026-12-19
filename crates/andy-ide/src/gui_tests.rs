@@ -15926,3 +15926,52 @@ mod the_files_selection_keys {
         );
     }
 }
+
+mod the_files_preview {
+    use super::*;
+
+    #[test]
+    fn f3_shows_and_closes_the_preview_in_the_other_pane() {
+        let mut gui = Gui::new(
+            &[("notes.txt", "first\nsecond\n"), ("a.rs", "fn a() {}\n")],
+            Some("a.rs"),
+        );
+        {
+            let app = gui.app_mut();
+            crate::app::show_panel(&mut app.dock, &mut app.state, Tab::Files);
+        }
+        gui.settle();
+        let root = gui
+            .app()
+            .state
+            .project
+            .as_ref()
+            .expect("project")
+            .root()
+            .to_path_buf();
+        gui.app_mut().state.files.panes[0].select_name("notes.txt");
+        gui.settle();
+        gui.harness.key_press(egui::Key::F3);
+        gui.settle();
+        assert!(gui.app().state.files.previewing());
+        let expected = root.join("notes.txt");
+        assert_eq!(
+            gui.app().state.files.preview_path(),
+            Some(expected.as_path())
+        );
+
+        gui.app_mut().state.files.panes[0].select_name("a.rs");
+        gui.settle();
+        let expected = root.join("a.rs");
+        assert_eq!(
+            gui.app().state.files.preview_path(),
+            Some(expected.as_path()),
+            "the preview did not follow the cursor"
+        );
+
+        gui.harness.key_press(egui::Key::F3);
+        gui.settle();
+        assert!(!gui.app().state.files.previewing());
+        assert_eq!(gui.app().state.files.preview_path(), None);
+    }
+}

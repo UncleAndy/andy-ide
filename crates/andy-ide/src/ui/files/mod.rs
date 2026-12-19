@@ -4,6 +4,7 @@
 //! directories, cursors and marks while it is behind another tab or put away.
 
 pub mod pane;
+mod preview;
 pub mod theme;
 
 use std::path::{Path, PathBuf};
@@ -18,7 +19,8 @@ use ide_files::ops::{self, ConflictChoice, ConflictPolicy, OpHandle, OpMessage, 
 use ide_files::{Columns, SortMode, format_size};
 
 use crate::state::{Action, AppState};
-use pane::{EnterResult, Pane};
+use pane::{EnterResult, Pane, PaneOutput};
+use preview::PreviewPane;
 
 /// What a frame of the panel asks the window to do after drawing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +118,8 @@ pub struct Files {
     op: Option<RunningOp>,
     conflict: Option<RunningConflict>,
     dialog: Option<FilesDialog>,
+    /// F3 preview shown in the pane opposite the active one.
+    preview: Option<PreviewPane>,
 }
 
 impl Default for Files {
@@ -158,6 +162,7 @@ impl Files {
             op: None,
             conflict: None,
             dialog: None,
+            preview: None,
         }
     }
 
@@ -218,6 +223,7 @@ impl Files {
         self.op = None;
         self.conflict = None;
         self.dialog = None;
+        self.preview = None;
     }
 
     pub fn follow_root(&mut self, root: &Path) {
@@ -243,10 +249,62 @@ impl Files {
         self.op = None;
         self.conflict = None;
         self.dialog = None;
+        self.preview = None;
     }
 
     pub fn active_pane(&mut self) -> &mut Pane {
         &mut self.panes[self.active]
+    }
+
+    /// Whether the other pane is currently showing an F3 preview.
+    #[cfg(test)]
+    pub fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn preview_path(&self) -> Option<&Path> {
+        self.preview.as_ref().and_then(PreviewPane::path)
+    }
+
+    fn toggle_preview(&mut self) {
+        if self.preview.is_some() {
+            self.preview = None;
+            self.status = "preview closed".to_owned();
+            return;
+        }
+        let Some(path) = self.panes[self.active]
+            .cursor_entry()
+            .filter(|entry| !entry.is_parent)
+            .map(|entry| entry.path.clone())
+        else {
+            self.status = "nothing to preview".to_owned();
+            return;
+        };
+        let pane = 1 - self.active;
+        self.status = format!(
+            "preview: {}",
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+        );
+        self.preview = Some(PreviewPane::new(pane, path));
+    }
+
+    fn sync_preview(&mut self) {
+        let Some(preview) = self.preview.as_mut() else {
+            return;
+        };
+        let target = self.panes[self.active]
+            .cursor_entry()
+            .filter(|entry| !entry.is_parent)
+            .map(|entry| entry.path.clone());
+        if preview.path() != target.as_deref() {
+            match target {
+                Some(path) => preview.set_path(path),
+                None => preview.clear(),
+            }
+        }
     }
 
     pub fn activate(&mut self, index: usize) {
@@ -310,6 +368,10 @@ impl Files {
         let header_height = f32::from(header_height.clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX));
         let panel_rect = ui.max_rect();
         let mut action = self.handle_keys(ui);
+        self.sync_preview();
+        if let Some(preview) = self.preview.as_mut() {
+            preview.poll(ui.ctx());
+        }
         crate::ui::top_band(ui, header_height, |ui| {
             ui.horizontal_centered(|ui| {
                 let active = self.active;
@@ -334,6 +396,7 @@ impl Files {
             (ui.available_height() - bar_height - ui.spacing().item_spacing.y).max(0.0);
         let colors = theme::pane_colors(ui, files_theme, mark_style, line_color);
         let active = self.active;
+        let mut preview = self.preview.take();
         let mut outputs = Vec::with_capacity(2);
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), body_height),
@@ -351,6 +414,13 @@ impl Files {
                     for (index, (column, pane)) in
                         columns.iter_mut().zip(self.panes.iter_mut()).enumerate()
                     {
+                        if let Some(preview_pane) = preview.as_mut()
+                            && preview_pane.pane == index
+                        {
+                            preview_pane.show(column, &colors);
+                            outputs.push((index, PaneOutput::default()));
+                            continue;
+                        }
                         let output = pane.show(
                             column,
                             if index == 0 { "left" } else { "right" },
@@ -363,6 +433,7 @@ impl Files {
             },
         );
 
+        self.preview = preview;
         for (index, output) in outputs {
             if output.clicked {
                 self.activate(index);
@@ -399,6 +470,9 @@ impl Files {
             if ui.button("F2 Refresh").clicked() {
                 self.active_pane().refresh();
                 self.settings_changed = true;
+            }
+            if ui.button("F3 Preview").clicked() {
+                self.toggle_preview();
             }
             if ui.button("F5 Copy").clicked() {
                 self.begin_copy();
@@ -453,6 +527,7 @@ impl Files {
         let mut unselect_group = false;
         let mut invert_marks = false;
         let mut restore_marks = false;
+        let mut preview_key = false;
 
         ui.input_mut(|input| {
             if input.consume_key(Modifiers::SHIFT, Key::F6) {
@@ -463,6 +538,9 @@ impl Files {
             }
             if input.consume_key(Modifiers::NONE, Key::F2) {
                 refresh = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::F3) {
+                preview_key = true;
             }
             if input.consume_key(Modifiers::NONE, Key::F5) {
                 copy = true;
@@ -554,7 +632,11 @@ impl Files {
         });
 
         if next_pane {
+            self.preview = None;
             self.active = (self.active + 1) % self.panes.len();
+        }
+        if preview_key {
+            self.toggle_preview();
         }
         if refresh {
             self.active_pane().refresh();
