@@ -501,6 +501,10 @@ impl Pane {
     pub fn show(&mut self, ui: &mut Ui, id: &str, active: bool, colors: &PaneColors) -> PaneOutput {
         let mut output = PaneOutput::default();
         let full = ui.max_rect();
+        // A scroll bar makes a column's content wider than its visible width.
+        // Clip every part of this pane to its own rectangle so the footer, its
+        // rule and the header rule cannot spill into the gutter between panes.
+        ui.set_clip_rect(full.intersect(ui.clip_rect()));
         let background = ui.interact(full, ui.scope_id().with((id, "bg")), Sense::click());
         if background.clicked() || background.secondary_clicked() {
             output.clicked = true;
@@ -551,7 +555,7 @@ impl Pane {
 
     fn header(&mut self, ui: &mut Ui, id: &str, colors: &PaneColors, output: &mut PaneOutput) {
         let height = ui.text_style_height(&TextStyle::Body) + 6.0;
-        let width = ui.available_width();
+        let width = ui.max_rect().width();
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, colors.header_bg);
         ui.painter().line_segment(
@@ -647,7 +651,7 @@ impl Pane {
         let row_height = (ui.text_style_height(&TextStyle::Body) + 4.0).round();
         self.row_height = row_height;
         let total = self.entries.len();
-        let width = ui.available_width();
+        let width = ui.max_rect().width();
         let widths = self.column_widths(ui, width);
         let font = TextStyle::Body.resolve(ui.style());
 
@@ -878,7 +882,7 @@ impl Pane {
 
     fn footer(&mut self, ui: &mut Ui, id: &str, colors: &PaneColors) {
         let height = ui.text_style_height(&TextStyle::Body) + 8.0;
-        let width = ui.available_width();
+        let width = ui.max_rect().width();
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         painter.rect_filled(rect, 0.0, colors.header_bg);
