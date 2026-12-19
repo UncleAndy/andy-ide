@@ -15,8 +15,8 @@ use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 use crate::state::{AppState, DEFAULT_FONT_SIZE};
 use crate::ui::Tab;
 use ide_core::{
-    EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorFont, EditorTheme, FilesTheme,
-    HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, INNER_TABS_HEIGHT_MAX, INNER_TABS_HEIGHT_MIN,
+    EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorFont, EditorTheme, FilesMarkStyle,
+    FilesTheme, HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, INNER_TABS_HEIGHT_MAX, INNER_TABS_HEIGHT_MIN,
     TABS_HEIGHT_MAX, TABS_HEIGHT_MIN,
 };
 
@@ -494,12 +494,61 @@ fn files_section(ui: &mut egui::Ui, state: &mut AppState) {
          Commander palettes and stay fixed.",
     );
     ui.add_space(8.0);
+
+    ui.label("Font");
+    let mut files_font = state.config.files_font;
+    let font_combo = egui::ComboBox::from_id_salt("files-font")
+        .selected_text(files_font.title())
+        .show_ui(ui, |ui| {
+            for candidate in EditorFont::ALL {
+                ui.selectable_value(&mut files_font, candidate, candidate.title());
+            }
+        });
+    font_combo.response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "File manager font");
+        info.current_text_value = Some(files_font.title().to_owned());
+        info
+    });
+    if files_font != state.config.files_font {
+        state.config.files_font = files_font;
+        state.save_config();
+        ui.ctx().request_repaint();
+    }
+    ui.weak("The Files panels use this family; the rest of the window keeps the interface font.");
+    ui.add_space(8.0);
+
+    ui.label("Marked files");
+    let mut mark_style = state.config.files_mark_style;
+    let mark_combo = egui::ComboBox::from_id_salt("files-mark-style")
+        .selected_text(mark_style.title())
+        .show_ui(ui, |ui| {
+            for candidate in FilesMarkStyle::ALL {
+                ui.selectable_value(&mut mark_style, candidate, candidate.title());
+            }
+        });
+    mark_combo.response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Marked file style");
+        info.current_text_value = Some(mark_style.title().to_owned());
+        info
+    });
+    if mark_style != state.config.files_mark_style {
+        state.config.files_mark_style = mark_style;
+        state.save_config();
+        ui.ctx().request_repaint();
+    }
+    ui.weak("Besides colour, marked rows use bold, underline or inverse text and background.");
+    ui.add_space(8.0);
+
     ui.label("Preview");
-    let colors = crate::ui::files::theme::pane_colors(ui, files_theme);
+    let colors = crate::ui::files::theme::pane_colors(ui, files_theme, mark_style);
+    let family = crate::editor::font::family(files_font);
     egui::Frame::new()
         .fill(colors.background)
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
+            for font in ui.style_mut().text_styles.values_mut() {
+                font.family = family.clone();
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Directory").color(colors.dir));
                 ui.label(egui::RichText::new("main.rs").color(colors.file));
@@ -508,11 +557,28 @@ fn files_section(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.label(egui::RichText::new(".hidden").color(colors.hidden));
             });
             ui.horizontal_wrapped(|ui| {
+                let (marked_bg, marked_fg) = match mark_style {
+                    FilesMarkStyle::Inverse => (colors.file, colors.background),
+                    _ => (colors.selected_bg, colors.selected_fg),
+                };
+                let mut marked = egui::RichText::new("marked").color(marked_fg);
+                if matches!(
+                    mark_style,
+                    FilesMarkStyle::Bold | FilesMarkStyle::BoldUnderline
+                ) {
+                    marked = marked.strong();
+                }
+                if matches!(
+                    mark_style,
+                    FilesMarkStyle::Underline | FilesMarkStyle::BoldUnderline
+                ) {
+                    marked = marked.underline();
+                }
                 egui::Frame::new()
-                    .fill(colors.selected_bg)
+                    .fill(marked_bg)
                     .inner_margin(egui::Margin::same(2))
                     .show(ui, |ui| {
-                        ui.label(egui::RichText::new("marked").color(colors.selected_fg));
+                        ui.label(marked);
                     });
                 egui::Frame::new()
                     .fill(colors.cursor_bg)
@@ -525,7 +591,8 @@ fn files_section(ui: &mut egui::Ui, state: &mut AppState) {
         });
     ui.add_space(8.0);
     ui.weak(
-        "The colour scheme applies to both Files panes; the rest of the window keeps its theme.",
+        "The colour scheme, font and marked-row style apply to both Files panes; the rest of the \
+         window keeps its own.",
     );
 }
 

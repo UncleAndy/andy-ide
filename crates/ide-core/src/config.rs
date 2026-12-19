@@ -112,6 +112,41 @@ impl FilesTheme {
     }
 }
 
+/// How marked Files rows stand out beyond their colours.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FilesMarkStyle {
+    Color,
+    #[default]
+    Bold,
+    Underline,
+    Inverse,
+    BoldUnderline,
+}
+
+impl FilesMarkStyle {
+    pub const ALL: [FilesMarkStyle; 5] = [
+        FilesMarkStyle::Color,
+        FilesMarkStyle::Bold,
+        FilesMarkStyle::Underline,
+        FilesMarkStyle::Inverse,
+        FilesMarkStyle::BoldUnderline,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            FilesMarkStyle::Color => "Color only",
+            FilesMarkStyle::Bold => "Bold",
+            FilesMarkStyle::Underline => "Underline",
+            FilesMarkStyle::Inverse => "Inverse",
+            FilesMarkStyle::BoldUnderline => "Bold + underline",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == FilesMarkStyle::Bold
+    }
+}
+
 /// Monospace family used by the editor independently of the interface's monospace font.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EditorFont {
@@ -239,6 +274,12 @@ pub struct Config {
     /// The Files manager's own colour scheme; independent of the window and editor unless `Auto`.
     #[serde(default, skip_serializing_if = "FilesTheme::is_default")]
     pub files_theme: FilesTheme,
+    /// The Files manager's own monospace family.
+    #[serde(default, skip_serializing_if = "EditorFont::is_default")]
+    pub files_font: EditorFont,
+    /// How marked Files rows stand out beyond colour.
+    #[serde(default, skip_serializing_if = "FilesMarkStyle::is_default")]
+    pub files_mark_style: FilesMarkStyle,
     /// The editor's own monospace family.
     #[serde(default, skip_serializing_if = "EditorFont::is_default")]
     pub editor_font: EditorFont,
@@ -288,6 +329,8 @@ impl Default for Config {
             font_size: 14.0,
             editor_theme: EditorTheme::Auto,
             files_theme: FilesTheme::Auto,
+            files_font: EditorFont::Hack,
+            files_mark_style: FilesMarkStyle::Bold,
             editor_font: EditorFont::Hack,
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
             tab_width: 4,
@@ -386,10 +429,13 @@ mod editor_settings_tests {
         let config = Config::default();
         assert_eq!(config.editor_theme, EditorTheme::Auto);
         assert_eq!(config.files_theme, FilesTheme::Auto);
+        assert_eq!(config.files_font, EditorFont::Hack);
+        assert_eq!(config.files_mark_style, FilesMarkStyle::Bold);
         assert_eq!(config.editor_font, EditorFont::Hack);
         assert_eq!(config.editor_font_size, DEFAULT_EDITOR_FONT_SIZE);
         assert_eq!(EditorTheme::ALL.len(), 15);
         assert_eq!(FilesTheme::ALL.len(), 3);
+        assert_eq!(FilesMarkStyle::ALL.len(), 5);
         assert_eq!(EditorFont::ALL.len(), 3);
     }
 
@@ -437,10 +483,19 @@ mod files_theme_tests {
         let again = Config::load_or_default(&path);
         assert_eq!(again.files_theme, FilesTheme::McDark);
         assert_eq!(again.editor_theme, EditorTheme::Auto);
-        assert!(
-            !std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("files_theme = \"Auto\"")
-        );
+
+        let changed = Config {
+            files_font: EditorFont::GeistMono,
+            files_mark_style: FilesMarkStyle::Inverse,
+            ..Config::default()
+        };
+        changed.save(&path).unwrap();
+        let again = Config::load_or_default(&path);
+        assert_eq!(again.files_font, EditorFont::GeistMono);
+        assert_eq!(again.files_mark_style, FilesMarkStyle::Inverse);
+        assert_eq!(again.editor_font, EditorFont::Hack);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("files_theme = \"Auto\""));
+        assert!(written.contains("files_mark_style = \"Inverse\""));
     }
 }

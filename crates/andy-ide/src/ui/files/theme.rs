@@ -2,13 +2,16 @@
 //! schemes are the classic Midnight Commander palettes, independent of it.
 
 use egui::{Color32, Ui};
-use ide_core::FilesTheme;
+use ide_core::{FilesMarkStyle, FilesTheme};
 
 /// The colours of one pane. The names follow the upstream panel that this
 /// panel was adapted from.
 #[derive(Clone, Copy, Debug)]
 pub struct PaneColors {
     pub background: Color32,
+    /// Borders around a pane and the lines under the header and above the footer.
+    pub frame: Color32,
+    pub mark_style: FilesMarkStyle,
     pub dir: Color32,
     pub file: Color32,
     pub exec: Color32,
@@ -28,6 +31,8 @@ pub struct PaneColors {
 /// blue marks and header, black on cyan selection.
 const MC: PaneColors = PaneColors {
     background: rgb(0x00, 0x00, 0xAA),
+    frame: rgb(0xC0, 0xC0, 0xC0),
+    mark_style: FilesMarkStyle::Bold,
     dir: rgb(0xFF, 0xFF, 0xFF),
     file: rgb(0xC0, 0xC0, 0xC0),
     exec: rgb(0x00, 0xFF, 0x00),
@@ -47,6 +52,8 @@ const MC: PaneColors = PaneColors {
 /// marks and header on black, black on cyan selection.
 const MC_DARK: PaneColors = PaneColors {
     background: rgb(0x00, 0x00, 0x00),
+    frame: rgb(0xC0, 0xC0, 0xC0),
+    mark_style: FilesMarkStyle::Bold,
     dir: rgb(0xFF, 0xFF, 0xFF),
     file: rgb(0xC0, 0xC0, 0xC0),
     exec: rgb(0xFF, 0x00, 0xFF),
@@ -65,14 +72,19 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub fn pane_colors(ui: &Ui, theme: FilesTheme) -> PaneColors {
+pub fn pane_colors(ui: &Ui, theme: FilesTheme, mark_style: FilesMarkStyle) -> PaneColors {
     match theme {
-        FilesTheme::Mc => MC,
-        FilesTheme::McDark => MC_DARK,
+        FilesTheme::Mc => PaneColors { mark_style, ..MC },
+        FilesTheme::McDark => PaneColors {
+            mark_style,
+            ..MC_DARK
+        },
         FilesTheme::Auto => {
             let visuals = ui.visuals();
             PaneColors {
                 background: visuals.panel_fill,
+                frame: visuals.widgets.noninteractive.bg_stroke.color,
+                mark_style,
                 dir: visuals.hyperlink_color,
                 file: visuals.text_color(),
                 exec: visuals.warn_fg_color,

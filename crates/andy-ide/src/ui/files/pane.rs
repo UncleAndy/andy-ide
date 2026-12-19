@@ -12,6 +12,7 @@ use egui::{
     text::{LayoutJob, TextWrapping},
     vec2,
 };
+use ide_core::FilesMarkStyle;
 use ide_files::{Columns, Entry, SortMode, format_size, format_time, list_dir, sort_entries};
 
 use super::theme::PaneColors;
@@ -512,6 +513,12 @@ impl Pane {
             (ui.available_height() - footer_height - ui.spacing().item_spacing.y).max(0.0);
         self.rows(ui, id, active, colors, rows_height, &mut output);
         self.footer(ui, id, colors);
+        ui.painter().rect_stroke(
+            full,
+            0.0,
+            Stroke::new(1.0, colors.frame),
+            StrokeKind::Inside,
+        );
         output
     }
 
@@ -547,6 +554,13 @@ impl Pane {
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, colors.header_bg);
+        ui.painter().line_segment(
+            [
+                pos2(rect.left(), rect.bottom()),
+                pos2(rect.right(), rect.bottom()),
+            ],
+            Stroke::new(1.0, colors.frame),
+        );
         let widths = self.column_widths(ui, width);
         let font = TextStyle::Body.resolve(ui.style());
         let arrow = if self.sort_desc { " v" } else { " ^" };
@@ -678,12 +692,37 @@ impl Pane {
                         let is_marked = self.marked.contains(&entry.path);
                         let painter = ui.painter();
                         let mut foreground = entry_color(entry, colors);
+                        let mut bold = false;
+                        let mut underline = false;
                         if is_cursor && active {
                             painter.rect_filled(rect, 0.0, colors.cursor_bg);
                             foreground = colors.cursor_fg;
                         } else if is_marked {
-                            painter.rect_filled(rect, 0.0, colors.selected_bg);
-                            foreground = colors.selected_fg;
+                            let (background, marked_foreground, marked_bold, marked_underline) =
+                                match colors.mark_style {
+                                    FilesMarkStyle::Inverse => (
+                                        entry_color(entry, colors),
+                                        colors.background,
+                                        false,
+                                        false,
+                                    ),
+                                    FilesMarkStyle::Bold => {
+                                        (colors.selected_bg, colors.selected_fg, true, false)
+                                    }
+                                    FilesMarkStyle::Underline => {
+                                        (colors.selected_bg, colors.selected_fg, false, true)
+                                    }
+                                    FilesMarkStyle::BoldUnderline => {
+                                        (colors.selected_bg, colors.selected_fg, true, true)
+                                    }
+                                    FilesMarkStyle::Color => {
+                                        (colors.selected_bg, colors.selected_fg, false, false)
+                                    }
+                                };
+                            painter.rect_filled(rect, 0.0, background);
+                            foreground = marked_foreground;
+                            bold = marked_bold;
+                            underline = marked_underline;
                         }
                         if is_cursor && !active {
                             painter.rect_stroke(
@@ -711,20 +750,23 @@ impl Pane {
                         }
                         let name_x = rect.left() + 6.0;
                         let name_width = widths[0] - 12.0;
-                        let galley = elided(ui, &entry.name, font.clone(), foreground, name_width);
-                        painter
-                            .with_clip_rect(
-                                Rect::from_min_size(
-                                    pos2(name_x, rect.top()),
-                                    vec2(name_width, row_height),
-                                )
-                                .intersect(painter.clip_rect()),
+                        let galley = elided(
+                            ui,
+                            &entry.name,
+                            font.clone(),
+                            foreground,
+                            name_width,
+                            underline,
+                        );
+                        let name_pos = pos2(name_x, rect.center().y - galley.size().y / 2.0);
+                        let clipped = painter.with_clip_rect(
+                            Rect::from_min_size(
+                                pos2(name_x, rect.top()),
+                                vec2(name_width, row_height),
                             )
-                            .galley(
-                                pos2(name_x, rect.center().y - galley.size().y / 2.0),
-                                galley,
-                                foreground,
-                            );
+                            .intersect(painter.clip_rect()),
+                        );
+                        paint_text(&clipped, name_pos, galley, foreground, bold);
                         let mut x = rect.left() + widths[0];
                         if self.columns.size {
                             let text = if entry.is_parent {
@@ -734,24 +776,33 @@ impl Pane {
                             } else {
                                 entry.size.map(format_size).unwrap_or_default()
                             };
-                            painter.text(
-                                egui::pos2(x + widths[1] - 8.0, rect.center().y),
-                                egui::Align2::RIGHT_CENTER,
-                                text,
+                            let galley = elided(
+                                ui,
+                                &text,
                                 font.clone(),
                                 foreground,
+                                widths[1] - 8.0,
+                                underline,
                             );
+                            let text_pos = pos2(
+                                x + widths[1] - 8.0 - galley.size().x,
+                                rect.center().y - galley.size().y / 2.0,
+                            );
+                            paint_text(painter, text_pos, galley, foreground, bold);
                             x += widths[1];
                         }
                         if self.columns.modified {
                             let text = entry.modified.map(format_time).unwrap_or_default();
-                            painter.text(
-                                egui::pos2(x + 8.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                text,
+                            let galley = elided(
+                                ui,
+                                &text,
                                 font.clone(),
                                 foreground,
+                                widths[2] - 8.0,
+                                underline,
                             );
+                            let text_pos = pos2(x + 8.0, rect.center().y - galley.size().y / 2.0);
+                            paint_text(painter, text_pos, galley, foreground, bold);
                             x += widths[2];
                         }
                         if self.columns.file_type {
@@ -760,21 +811,23 @@ impl Pane {
                             } else {
                                 entry.type_label()
                             };
-                            painter
-                                .with_clip_rect(
-                                    Rect::from_min_size(
-                                        pos2(x, rect.top()),
-                                        vec2(widths[3], row_height),
-                                    )
-                                    .intersect(painter.clip_rect()),
+                            let galley = elided(
+                                ui,
+                                &text,
+                                font.clone(),
+                                foreground,
+                                widths[3] - 8.0,
+                                underline,
+                            );
+                            let text_pos = pos2(x + 8.0, rect.center().y - galley.size().y / 2.0);
+                            let clipped = painter.with_clip_rect(
+                                Rect::from_min_size(
+                                    pos2(x, rect.top()),
+                                    vec2(widths[3], row_height),
                                 )
-                                .text(
-                                    egui::pos2(x + 8.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    text,
-                                    font.clone(),
-                                    foreground,
-                                );
+                                .intersect(painter.clip_rect()),
+                            );
+                            paint_text(&clipped, text_pos, galley, foreground, bold);
                         }
                         if response.double_clicked() {
                             click = Some((index, true, egui::Modifiers::NONE));
@@ -812,12 +865,19 @@ impl Pane {
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         painter.rect_filled(rect, 0.0, colors.header_bg);
+        painter.line_segment(
+            [
+                pos2(rect.left(), rect.top()),
+                pos2(rect.right(), rect.top()),
+            ],
+            Stroke::new(1.0, colors.frame),
+        );
         let font = TextStyle::Small.resolve(ui.style());
         let (text, color) = match &self.error {
             Some(error) => (error.clone(), ui.visuals().error_fg_color),
             None => (self.status_text(), colors.header),
         };
-        let status = elided(ui, &text, font, color, rect.width() * 0.6 - 12.0);
+        let status = elided(ui, &text, font, color, rect.width() * 0.6 - 12.0, false);
         let status_width = status.size().x;
         painter.galley(
             pos2(
@@ -834,6 +894,7 @@ impl Pane {
             TextStyle::Body.resolve(ui.style()),
             colors.header,
             (rect.width() - status_width - 24.0).max(1.0),
+            false,
         );
         painter.galley(
             pos2(rect.left() + 6.0, rect.center().y - path.size().y / 2.0),
@@ -873,14 +934,33 @@ fn text_left_for_right_aligned(cell: Rect) -> f32 {
     cell.right() - 8.0
 }
 
+fn paint_text(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    galley: std::sync::Arc<Galley>,
+    color: Color32,
+    bold: bool,
+) {
+    painter.galley(pos, galley.clone(), color);
+    if bold {
+        painter.galley(pos + vec2(0.75, 0.0), galley, color);
+    }
+}
+
 fn elided(
     ui: &Ui,
     text: &str,
     font: FontId,
     color: Color32,
     max_width: f32,
+    underline: bool,
 ) -> std::sync::Arc<Galley> {
     let mut job = LayoutJob::simple_singleline(text.to_string(), font, color);
+    if underline {
+        for section in &mut job.sections {
+            section.format.underline = Stroke::new(1.0, color);
+        }
+    }
     job.wrap = TextWrapping {
         max_width: max_width.max(1.0),
         max_rows: 1,

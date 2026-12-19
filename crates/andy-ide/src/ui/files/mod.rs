@@ -11,7 +11,9 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use egui::Ui;
-use ide_core::{FilesTheme, HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, Workspace};
+use ide_core::{
+    EditorFont, FilesMarkStyle, FilesTheme, HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, Workspace,
+};
 use ide_files::ops::{self, ConflictChoice, ConflictPolicy, OpHandle, OpMessage, Progress};
 use ide_files::{Columns, SortMode, format_size};
 
@@ -278,6 +280,25 @@ impl Files {
         ui: &mut Ui,
         header_height: u8,
         files_theme: FilesTheme,
+        files_font: EditorFont,
+        mark_style: FilesMarkStyle,
+    ) -> Option<FilesAction> {
+        let family = crate::editor::font::family(files_font);
+        ui.scope(|ui| {
+            for font in ui.style_mut().text_styles.values_mut() {
+                font.family = family.clone();
+            }
+            self.show_inner(ui, header_height, files_theme, mark_style)
+        })
+        .inner
+    }
+
+    fn show_inner(
+        &mut self,
+        ui: &mut Ui,
+        header_height: u8,
+        files_theme: FilesTheme,
+        mark_style: FilesMarkStyle,
     ) -> Option<FilesAction> {
         self.poll();
         if self.op.is_some() {
@@ -309,7 +330,7 @@ impl Files {
         );
         let body_height =
             (ui.available_height() - bar_height - ui.spacing().item_spacing.y).max(0.0);
-        let colors = theme::pane_colors(ui, files_theme);
+        let colors = theme::pane_colors(ui, files_theme, mark_style);
         let active = self.active;
         let mut outputs = Vec::with_capacity(2);
         ui.allocate_ui_with_layout(
@@ -1153,10 +1174,13 @@ pub fn short_path(path: &Path) -> String {
 /// The panel entry point used by the dock's [`TabViewer`].
 pub fn panel(ui: &mut Ui, state: &mut AppState) {
     let header_height = state.config.header_height;
-    if let Some(action) = state
-        .files
-        .show(ui, header_height, state.config.files_theme)
-    {
+    if let Some(action) = state.files.show(
+        ui,
+        header_height,
+        state.config.files_theme,
+        state.config.files_font,
+        state.config.files_mark_style,
+    ) {
         match action {
             FilesAction::OpenFile(path) => {
                 state.editor_asked = true;

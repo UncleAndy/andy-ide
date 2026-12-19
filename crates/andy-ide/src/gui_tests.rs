@@ -7441,8 +7441,43 @@ mod the_settings {
             ide_core::EditorTheme::Auto,
             "choosing the file manager scheme changed the editor scheme"
         );
+        gui.harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "File manager font")
+            .click();
+        gui.settle();
+        gui.harness.get_by_label("JetBrains Mono").click();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.config.files_font,
+            ide_core::EditorFont::JetBrainsMono
+        );
+        assert_eq!(
+            gui.app().state.config.editor_font,
+            ide_core::EditorFont::Hack,
+            "choosing the Files font changed the editor font"
+        );
+
+        gui.harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Marked file style")
+            .click();
+        gui.settle();
+        gui.harness.get_by_label("Inverse").click();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.config.files_mark_style,
+            ide_core::FilesMarkStyle::Inverse
+        );
+
         let written = written_config(&gui);
         assert!(written.contains("files_theme = \"McDark\""), "{written}");
+        assert!(
+            written.contains("files_font = \"JetBrainsMono\""),
+            "{written}"
+        );
+        assert!(
+            written.contains("files_mark_style = \"Inverse\""),
+            "{written}"
+        );
 
         gui.harness
             .get_by_role_and_label(egui::accesskit::Role::ComboBox, "File manager theme")
