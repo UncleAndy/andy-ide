@@ -8,5 +8,6 @@ pub mod listing;
 pub mod ops;
 
 pub use listing::{
-    Columns, Entry, SortMode, filter_matches, format_size, format_time, list_dir, sort_entries,
+    Columns, Entry, SortMode, filter_matches, format_size, format_time, list_dir, mask_matches,
+    sort_entries,
 };

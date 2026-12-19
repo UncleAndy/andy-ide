@@ -15774,3 +15774,74 @@ mod the_files_dialogs_and_terminal {
         );
     }
 }
+
+mod the_files_selection_keys {
+    use super::*;
+
+    #[test]
+    fn plus_selects_by_mask_star_inverts_and_slash_restores() {
+        let mut gui = Gui::new(&[("a.txt", "a\n"), ("b.rs", "b\n")], None);
+        {
+            let app = gui.app_mut();
+            crate::app::show_panel(&mut app.dock, &mut app.state, Tab::Files);
+        }
+        gui.settle();
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Plus);
+        gui.settle();
+        assert!(
+            gui.harness.query_by_label("Mask").is_some(),
+            "Plus did not open the select-group dialog"
+        );
+        type_text(&mut gui, "*.txt");
+        gui.harness.key_press(egui::Key::Enter);
+        gui.settle();
+        let root = gui
+            .app()
+            .state
+            .project
+            .as_ref()
+            .expect("project")
+            .root()
+            .to_path_buf();
+        assert!(
+            gui.app().state.files.panes[0]
+                .marked
+                .contains(&root.join("a.txt"))
+        );
+        assert!(
+            !gui.app().state.files.panes[0]
+                .marked
+                .contains(&root.join("b.rs"))
+        );
+
+        gui.harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("*".to_owned()));
+        gui.settle();
+        assert!(
+            gui.app().state.files.panes[0]
+                .marked
+                .contains(&root.join("b.rs"))
+        );
+        assert!(
+            !gui.app().state.files.panes[0]
+                .marked
+                .contains(&root.join("a.txt"))
+        );
+
+        gui.harness.key_press(egui::Key::Slash);
+        gui.settle();
+        assert!(
+            gui.app().state.files.panes[0]
+                .marked
+                .contains(&root.join("a.txt"))
+        );
+        assert!(
+            !gui.app().state.files.panes[0]
+                .marked
+                .contains(&root.join("b.rs"))
+        );
+    }
+}

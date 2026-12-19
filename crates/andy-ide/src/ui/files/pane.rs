@@ -54,6 +54,8 @@ pub struct Pane {
     pub cursor: usize,
     /// Marked entries, by path.
     pub marked: HashSet<PathBuf>,
+    /// Previous mark sets, for `/` (restore selection).
+    mark_history: Vec<HashSet<PathBuf>>,
     pub columns: Columns,
     pub sort: SortMode,
     pub sort_desc: bool,
@@ -82,6 +84,7 @@ impl Pane {
             filter: None,
             cursor: 0,
             marked: HashSet::new(),
+            mark_history: Vec::new(),
             columns,
             sort,
             sort_desc,
@@ -124,6 +127,7 @@ impl Pane {
                 if !same_dir {
                     self.filter = None;
                     self.marked.clear();
+                    self.mark_history.clear();
                     self.cursor = 0;
                 }
                 if let Some(name) = select
@@ -289,11 +293,22 @@ impl Pane {
         self.navigate(&parent, name.as_deref()).is_ok()
     }
 
+    fn remember_marks(&mut self) {
+        if self.mark_history.last() != Some(&self.marked) {
+            self.mark_history.push(self.marked.clone());
+            if self.mark_history.len() > 16 {
+                self.mark_history.remove(0);
+            }
+        }
+    }
+
     pub fn toggle_mark(&mut self) {
-        if let Some(entry) = self.cursor_entry()
-            && !entry.is_parent
+        if let Some(path) = self
+            .cursor_entry()
+            .filter(|entry| !entry.is_parent)
+            .map(|entry| entry.path.clone())
         {
-            let path = entry.path.clone();
+            self.remember_marks();
             if !self.marked.remove(&path) {
                 self.marked.insert(path);
             }
@@ -302,6 +317,7 @@ impl Pane {
     }
 
     pub fn mark_all(&mut self) {
+        self.remember_marks();
         self.marked = self
             .entries
             .iter()
@@ -311,7 +327,68 @@ impl Pane {
     }
 
     pub fn unmark_all(&mut self) {
-        self.marked.clear();
+        if !self.marked.is_empty() {
+            self.remember_marks();
+            self.marked.clear();
+        }
+    }
+
+    /// Marks or unmarks every entry matching one of the `;`-separated masks.
+    /// A mask follows the familiar `*`/`?` syntax; `files_only` skips folders.
+    pub fn mark_matching(&mut self, masks: &str, files_only: bool, mark: bool) -> usize {
+        let masks: Vec<&str> = masks
+            .split(';')
+            .map(str::trim)
+            .filter(|mask| !mask.is_empty())
+            .collect();
+        if masks.is_empty() {
+            return 0;
+        }
+        let matching: Vec<PathBuf> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                !(entry.is_parent || files_only && entry.is_dir)
+                    && masks
+                        .iter()
+                        .any(|mask| ide_files::mask_matches(mask, &entry.name))
+            })
+            .map(|entry| entry.path.clone())
+            .collect();
+        if matching.is_empty() {
+            return 0;
+        }
+        self.remember_marks();
+        for path in &matching {
+            if mark {
+                self.marked.insert(path.clone());
+            } else {
+                self.marked.remove(path);
+            }
+        }
+        matching.len()
+    }
+
+    pub fn invert_marks(&mut self) {
+        self.remember_marks();
+        let all: HashSet<PathBuf> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_parent)
+            .map(|entry| entry.path.clone())
+            .collect();
+        self.marked = all.difference(&self.marked).cloned().collect();
+    }
+
+    /// `/`: put back the mark set from before the last selection action.
+    pub fn restore_marks(&mut self) -> Option<usize> {
+        let previous = self.mark_history.pop()?;
+        let visible: HashSet<&PathBuf> = self.entries.iter().map(|entry| &entry.path).collect();
+        self.marked = previous
+            .into_iter()
+            .filter(|path| visible.contains(path))
+            .collect();
+        Some(self.marked.len())
     }
 
     /// What an operation acts on: the marked entries in listing order, or the
@@ -834,6 +911,14 @@ mod tests {
             .collect()
     }
 
+    fn selected_names(pane: &Pane) -> Vec<String> {
+        pane.entries
+            .iter()
+            .filter(|entry| pane.marked.contains(&entry.path))
+            .map(|entry| entry.name.clone())
+            .collect()
+    }
+
     #[test]
     fn lists_sorted_with_parent_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -883,6 +968,42 @@ mod tests {
         assert_eq!(pane.selection().len(), 2);
         pane.unmark_all();
         assert_eq!(pane.selection(), vec![dir.path().join("b.txt")]);
+    }
+
+    #[test]
+    fn masks_mark_unmark_and_invert_the_visible_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "a").unwrap();
+        fs::write(dir.path().join("b.txt"), "b").unwrap();
+        fs::write(dir.path().join("c.rs"), "c").unwrap();
+        fs::create_dir(dir.path().join("docs")).unwrap();
+        let mut pane = pane(dir.path());
+        assert_eq!(pane.mark_matching("*.txt", true, true), 2);
+        assert_eq!(selected_names(&pane), ["a.txt", "b.txt"]);
+        assert_eq!(pane.mark_matching("b.*", true, false), 1);
+        assert_eq!(selected_names(&pane), ["a.txt"]);
+        pane.invert_marks();
+        assert_eq!(selected_names(&pane), ["docs", "b.txt", "c.rs"]);
+        assert_eq!(pane.restore_marks(), Some(1));
+        assert_eq!(selected_names(&pane), ["a.txt"]);
+        assert_eq!(pane.mark_matching("docs", false, true), 1);
+        assert_eq!(selected_names(&pane), ["docs", "a.txt"]);
+        assert_eq!(pane.mark_matching("docs", true, false), 0);
+    }
+
+    #[test]
+    fn slash_restores_each_previous_selection_in_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "a").unwrap();
+        fs::write(dir.path().join("b.txt"), "b").unwrap();
+        let mut pane = pane(dir.path());
+        pane.mark_matching("a.txt", true, true);
+        pane.mark_matching("b.txt", true, true);
+        assert_eq!(selected_names(&pane), ["a.txt", "b.txt"]);
+        assert_eq!(pane.restore_marks(), Some(1));
+        assert_eq!(selected_names(&pane), ["a.txt"]);
+        assert_eq!(pane.restore_marks(), Some(0));
+        assert_eq!(selected_names(&pane), Vec::<String>::new());
     }
 
     #[test]

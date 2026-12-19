@@ -81,6 +81,12 @@ enum FilesDialog {
         name: String,
         focus: bool,
     },
+    SelectMask {
+        mark: bool,
+        mask: String,
+        files_only: bool,
+        focus: bool,
+    },
 }
 
 struct RunningOp {
@@ -102,6 +108,9 @@ pub struct Files {
     pub status: String,
     /// Set when a pane's path, sort, columns or hidden switch changed.
     pub settings_changed: bool,
+    /// The last mask used by + / -, remembered for the next dialog.
+    last_mask: String,
+    last_files_only: bool,
     op: Option<RunningOp>,
     conflict: Option<RunningConflict>,
     dialog: Option<FilesDialog>,
@@ -142,6 +151,8 @@ impl Files {
             active: 0,
             status: String::new(),
             settings_changed: false,
+            last_mask: "*".to_owned(),
+            last_files_only: false,
             op: None,
             conflict: None,
             dialog: None,
@@ -410,6 +421,10 @@ impl Files {
         let mut home = false;
         let mut end = false;
         let mut close_filter = false;
+        let mut select_group = false;
+        let mut unselect_group = false;
+        let mut invert_marks = false;
+        let mut restore_marks = false;
 
         ui.input_mut(|input| {
             if input.consume_key(Modifiers::SHIFT, Key::F6) {
@@ -477,6 +492,37 @@ impl Files {
             if input.consume_key(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::A) {
                 unmark_all = true;
             }
+            if input.consume_key(Modifiers::NONE, Key::Plus)
+                || input.consume_key(Modifiers::SHIFT, Key::Plus)
+                || input.consume_key(Modifiers::SHIFT, Key::Equals)
+            {
+                select_group = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::Minus) {
+                unselect_group = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::Slash) {
+                restore_marks = true;
+            }
+            input.events.retain(|event| match event {
+                egui::Event::Text(text) if text == "+" => {
+                    select_group = true;
+                    false
+                }
+                egui::Event::Text(text) if text == "-" => {
+                    unselect_group = true;
+                    false
+                }
+                egui::Event::Text(text) if text == "*" => {
+                    invert_marks = true;
+                    false
+                }
+                egui::Event::Text(text) if text == "/" => {
+                    restore_marks = true;
+                    false
+                }
+                _ => true,
+            });
         });
 
         if next_pane {
@@ -505,6 +551,23 @@ impl Files {
         }
         if delete_key {
             self.begin_delete();
+        }
+        if select_group {
+            self.begin_select(true);
+        }
+        if unselect_group {
+            self.begin_select(false);
+        }
+        if invert_marks {
+            self.active_pane().invert_marks();
+            let n = self.active_pane().marked.len();
+            self.status = format!("{n} item(s) marked");
+        }
+        if restore_marks {
+            match self.active_pane().restore_marks() {
+                Some(n) => self.status = format!("{n} item(s) marked"),
+                None => self.status = "no previous selection".to_owned(),
+            }
         }
         if go_up {
             self.active_pane().go_up();
@@ -604,6 +667,29 @@ impl Files {
             return;
         }
         self.dialog = Some(FilesDialog::Delete { paths });
+    }
+
+    fn begin_select(&mut self, mark: bool) {
+        self.dialog = Some(FilesDialog::SelectMask {
+            mark,
+            mask: self.last_mask.clone(),
+            files_only: self.last_files_only,
+            focus: true,
+        });
+    }
+
+    fn do_select(&mut self, mark: bool, mask: &str, files_only: bool) -> bool {
+        let mask = mask.trim();
+        if mask.is_empty() {
+            self.status = "the mask is empty".to_owned();
+            return false;
+        }
+        let n = self.active_pane().mark_matching(mask, files_only, mark);
+        self.last_mask = mask.to_owned();
+        self.last_files_only = files_only;
+        self.status = format!("{n} item(s) {}", if mark { "marked" } else { "unmarked" });
+        self.dialog = None;
+        true
     }
 
     fn begin_mkdir(&mut self) {
@@ -845,6 +931,7 @@ impl Files {
         let mut delete = None;
         let mut rename = None;
         let mut transfer = None;
+        let mut select = None;
         match dialog {
             FilesDialog::Transfer {
                 kind,
@@ -934,6 +1021,48 @@ impl Files {
                         }
                     });
             }
+            FilesDialog::SelectMask {
+                mark,
+                mask,
+                files_only,
+                focus,
+            } => {
+                let title = if *mark {
+                    "Select group"
+                } else {
+                    "Unselect group"
+                };
+                let button = if *mark { "Select" } else { "Unselect" };
+                centered_window(title, panel_rect)
+                    .default_width(460.0)
+                    .show(ui.ctx(), |ui| {
+                        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        ui.horizontal(|ui| {
+                            ui.label("Mask");
+                            let response = ui.add(
+                                egui::TextEdit::singleline(mask)
+                                    .hint_text("mask, e.g. *.txt; dir_*"),
+                            );
+                            if *focus {
+                                response.request_focus();
+                                *focus = false;
+                            }
+                        });
+                        ui.checkbox(files_only, "Files only");
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button(button).clicked() {
+                                select = Some((*mark, mask.clone(), *files_only));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                        if enter {
+                            select = Some((*mark, mask.clone(), *files_only));
+                        }
+                    });
+            }
             FilesDialog::Rename { path, name, focus } => {
                 centered_window("Rename", panel_rect)
                     .default_width(420.0)
@@ -963,7 +1092,9 @@ impl Files {
                     });
             }
         }
-        if let Some((kind, sources, target)) = transfer {
+        if let Some((mark, mask, files_only)) = select {
+            self.do_select(mark, &mask, files_only);
+        } else if let Some((kind, sources, target)) = transfer {
             self.start_transfer(kind, sources, target);
         } else if let Some(name) = create {
             self.do_mkdir(&name);
