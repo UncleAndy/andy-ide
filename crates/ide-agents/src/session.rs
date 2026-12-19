@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::protocol::{
-    AgentCommand, ChoiceRequest, Compaction, PermissionRequest, SessionInfo, SessionState, Usage,
+    AccountUsage, AgentCommand, ChoiceRequest, Compaction, PermissionRequest, SessionInfo,
+    SessionState, Usage,
 };
 
 /// How long the agent gets to start and say hello.
@@ -137,6 +138,8 @@ pub enum Event {
     Setup(SessionState),
     /// How much of the context the conversation is using, when the agent says.
     Usage(Usage),
+    /// The account lines the agent's own `/usage` command reported, asked silently after a turn.
+    Account(AccountUsage),
     /// The commands the agent offers, for the panel to offer them back.
     Commands(Vec<AgentCommand>),
     /// The turn ended, in the agent's own word: `end_turn`, `refusal`, `cancelled`.

@@ -37,7 +37,7 @@ use futures::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use futures::{FutureExt, StreamExt};
 
 use crate::protocol::{
-    AgentCommand, ChoiceRequest, Compaction, CompactionPhase, ConfigOption, Model,
+    AccountUsage, AgentCommand, ChoiceRequest, Compaction, CompactionPhase, ConfigOption, Model,
     PermissionRequest, SessionInfo, SessionState, Usage, options_of, session_state, sessions_of,
 };
 use crate::session::{ANSWER, AgentSpec, Event, HELLO, ImagePayload, PermissionPolicy};
@@ -268,6 +268,9 @@ enum Waiting {
 enum Order {
     /// One turn, with the words the person typed.
     Turn(String),
+    /// A silent `/usage` command: its answer becomes [`Event::Account`], never a turn of the
+    /// conversation.
+    Usage,
     /// The session is over.
     Stop,
     /// The person's answer to a permission request.
@@ -355,6 +358,8 @@ pub struct Session {
     usage: Option<Usage>,
     /// The agent's own error output, as it arrives.
     complaints: Arc<Mutex<String>>,
+    /// Whether a silent `/usage` ask is already in flight: a second ask is ignored until it ends.
+    usage_asked: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the panel has agreed that the agent may write files through this window.
     /// Events a waiting caller set aside before the one it was waiting for.
     ///
@@ -399,6 +404,7 @@ impl Session {
         let complaints = Arc::new(Mutex::new(String::new()));
         let waiting: Arc<Mutex<HashMap<u64, Waiting>>> = Arc::new(Mutex::new(HashMap::new()));
         let questions = Arc::new(AtomicU64::new(1));
+        let usage_asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let settings: Arc<Mutex<SessionState>> = Arc::new(Mutex::new(SessionState::default()));
         let child = Arc::new(Mutex::new(started.child));
         // The thread that speaks to the agent gets a share of the process: it is the one watching for it.
@@ -422,6 +428,7 @@ impl Session {
             let record = Arc::clone(&wire);
             let stopped = Arc::clone(&stopped);
             let refused = Arc::clone(&refused);
+            let usage_asked = Arc::clone(&usage_asked);
             std::thread::Builder::new()
                 .name("acp-sdk".to_owned())
                 .spawn(move || {
@@ -444,6 +451,7 @@ impl Session {
                         cwd,
                         mcp,
                         refused,
+                        usage_asked,
                     ));
                     if let Err(error) = outcome {
                         // Said into the record and not into a log this crate does not have: whoever reads
@@ -494,6 +502,7 @@ impl Session {
             state,
             usage: None,
             complaints,
+            usage_asked,
             pending: std::collections::VecDeque::new(),
             closed: false,
         })
@@ -532,6 +541,20 @@ impl Session {
         self.orders
             .unbounded_send(Order::Turn(text.to_owned()))
             .map_err(|_| anyhow::anyhow!("the agent is no longer listening"))
+    }
+
+    /// Asks the agent for its account block with the `/usage` command, silently: the answer is
+    /// collected and returned as [`Event::Account`], never shown as a turn of the conversation.
+    /// One ask at a time; a second call while one is in flight does nothing.
+    pub fn request_usage(&mut self) -> anyhow::Result<()> {
+        if self.usage_asked.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        if self.orders.unbounded_send(Order::Usage).is_err() {
+            self.usage_asked.store(false, Ordering::SeqCst);
+            anyhow::bail!("the agent is no longer listening");
+        }
+        Ok(())
     }
 
     /// Sends one turn and waits for the agent's own word about how it ended.
@@ -856,11 +879,15 @@ async fn converse(
     cwd: PathBuf,
     mcp: Option<String>,
     refused: Arc<Mutex<Option<String>>>,
+    usage_asked: Arc<std::sync::atomic::AtomicBool>,
 ) -> anyhow::Result<()> {
     let watched = Arc::clone(&child);
     let words = note_the_agent_words(stderr, Arc::clone(&wire), Some(complaints));
     let told = events.clone();
     let notes = Arc::clone(&settings);
+    // While a silent `/usage` is in flight the agent's text belongs to its answer, not to the
+    // conversation: it is gathered here and handed out as [`Event::Account`] when the ask ends.
+    let usage_capture: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     // Each handler is a `move` closure of its own, so each gets its own share of the same state.
     let asking_permission = events.clone();
     let waiting_permission = Arc::clone(&waiting);
@@ -977,11 +1004,22 @@ async fn converse(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_notification(
-            async move |notification: SessionNotification, _cx| {
-                if let Some(event) = event_of(&notification.update, &notes) {
-                    let _ = told.send(event);
+            {
+                let capture = Arc::clone(&usage_capture);
+                async move |notification: SessionNotification, _cx| {
+                    if let SessionUpdate::AgentMessageChunk(chunk) = &notification.update
+                        && let Some(text) = text_of(&chunk.content)
+                        && let Ok(mut held) = capture.lock()
+                        && let Some(buffer) = held.as_mut()
+                    {
+                        buffer.push_str(&text);
+                        return Ok(());
+                    }
+                    if let Some(event) = event_of(&notification.update, &notes) {
+                        let _ = told.send(event);
+                    }
+                    Ok(())
                 }
-                Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
         )
@@ -1124,6 +1162,54 @@ async fn converse(
                                 }
                                 Err(error) => {
                                     let _ = events.send(Event::Failed(words_of(&error)));
+                                }
+                            }
+                            Ok(())
+                        })?;
+                    }
+                    Order::Usage => {
+                        let turns = Arc::clone(&one_at_a_time);
+                        let fresh = cx.clone();
+                        let events = events.clone();
+                        let session = opened.clone();
+                        let capture = Arc::clone(&usage_capture);
+                        let settings = Arc::clone(&settings);
+                        let asked = Arc::clone(&usage_asked);
+                        cx.spawn(async move {
+                            let _alone = turns.lock().await;
+                            if let Ok(mut held) = capture.lock() {
+                                *held = Some(String::new());
+                            }
+                            let answer = fresh
+                                .send_request(PromptRequest::new(
+                                    session,
+                                    vec![ContentBlock::Text(TextContent::new("/usage"))],
+                                ))
+                                .block_task()
+                                .await;
+                            let reply = capture
+                                .lock()
+                                .ok()
+                                .and_then(|mut held| held.take())
+                                .unwrap_or_default();
+                            asked.store(false, Ordering::SeqCst);
+                            if answer.is_ok() {
+                                let blocks = reply_blocks(&reply);
+                                if !blocks.is_empty() {
+                                    let provider = settings
+                                        .lock()
+                                        .ok()
+                                        .and_then(|known| known.current_model.clone())
+                                        .and_then(|model| model_provider(&model));
+                                    let lines =
+                                        account_blocks_for_provider(&blocks, provider.as_deref());
+                                    if !lines.is_empty() {
+                                        let _ = events.send(Event::Account(AccountUsage {
+                                            provider,
+                                            lines,
+                                            stale: false,
+                                        }));
+                                    }
                                 }
                             }
                             Ok(())
@@ -1638,6 +1724,100 @@ fn word_of(reason: &StopReason) -> String {
         StopReason::MaxTurnRequests => "max_turn_requests".to_owned(),
         other => format!("{other:?}"),
     }
+}
+
+/// The paragraphs of a `/usage` reply, each with its own lines (markdown bold stripped).
+fn reply_blocks(reply: &str) -> Vec<Vec<String>> {
+    let mut blocks: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    for raw in reply.lines() {
+        let cleaned = raw.trim().replace("**", "");
+        let line = cleaned.trim();
+        if line.is_empty() {
+            if !current.is_empty() {
+                blocks.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(line.to_owned());
+        }
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
+    blocks
+}
+
+/// The provider a model id names (`nous:model` or `nous/model`), when it names one.
+fn model_provider(model: &str) -> Option<String> {
+    let cut = model.find([':', '/'])?;
+    let provider = model[..cut].trim();
+    (!provider.is_empty()).then(|| provider.to_ascii_lowercase())
+}
+
+fn provider_key(name: &str) -> String {
+    name.split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+fn same_provider(one: &str, other: &str) -> bool {
+    let (one, other) = (provider_key(one), provider_key(other));
+    !one.is_empty()
+        && !other.is_empty()
+        && (one == other || one.starts_with(&other) || other.starts_with(&one))
+}
+
+fn labelled_provider(line: &str) -> Option<&str> {
+    let (label, value) = line.split_once(':')?;
+    (label.trim().eq_ignore_ascii_case("provider") && !value.trim().is_empty())
+        .then(|| value.trim())
+}
+
+fn session_report(block: &[String]) -> bool {
+    block.first().is_some_and(|line| {
+        let lower = line.to_ascii_lowercase();
+        line.starts_with("📊")
+            || line.starts_with("🧩")
+            || line.starts_with("⏱")
+            || lower.contains("session token usage")
+            || lower.contains("context breakdown")
+    })
+}
+
+/// The account lines that belong to `provider`: `/usage` may carry another provider's labelled
+/// block and, when Nous is also signed in, a separate Nous section; only the model's own block
+/// is the account of the model in front. The session's own token report is never the account.
+fn account_blocks_for_provider(blocks: &[Vec<String>], provider: Option<&str>) -> Vec<String> {
+    let Some(wanted) = provider else {
+        return blocks.iter().flatten().cloned().collect();
+    };
+    if let Some(block) = blocks.iter().find(|block| {
+        block
+            .iter()
+            .any(|line| labelled_provider(line).is_some_and(|name| same_provider(name, wanted)))
+    }) {
+        return block.clone();
+    }
+    if same_provider(wanted, "nous") {
+        for block in blocks {
+            if let Some(pos) = block
+                .iter()
+                .position(|line| line.to_ascii_lowercase().starts_with("nous portal balance"))
+            {
+                return block[pos + 1..].to_vec();
+            }
+        }
+        if let Some(block) = blocks.iter().rev().find(|block| {
+            !session_report(block) && !block.iter().any(|line| labelled_provider(line).is_some())
+        }) {
+            return block.clone();
+        }
+    }
+    Vec::new()
 }
 
 /// One update, as the events the panel knows. `None` when it is nothing to show.

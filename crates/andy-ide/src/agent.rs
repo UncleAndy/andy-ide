@@ -20,6 +20,9 @@ use ide_agents::{
 /// How long the worker waits for the next thing before checking whether it was told to go.
 const PUMP: std::time::Duration = std::time::Duration::from_millis(20);
 
+/// How often the worker asks the agent for its account block with the silent `/usage` command.
+const USAGE_EVERY: Duration = Duration::from_secs(10);
+
 /// How long a quiet agent is still taken to be working.
 ///
 /// A session restored while a turn was running comes back writing without a turn of the
@@ -2384,6 +2387,9 @@ impl AgentState {
                     self.current_mode = state.current_mode;
                     self.options = state.options;
                 }
+                AgentEvent::Account(account) => {
+                    self.took_account(Some(account));
+                }
                 AgentEvent::Usage(usage) => {
                     // Every turn brings one: the account rides with the same update that carries the
                     // context figure, so the balance follows the conversation at no cost of ours.
@@ -2586,7 +2592,12 @@ fn work(
     // for. It has to reach the panel before the ready line does: a panel that drew "ready"
     // first and the conversation after would show a restored session as an empty one on the
     // very frame it was looked at, and everything a person had said would seem lost.
+    let mut usage_offered = false;
+    let mut usage_asked_at: Option<Instant> = None;
     while let Some(event) = session.next_event(Duration::from_millis(1)) {
+        if let AgentEvent::Commands(commands) = &event {
+            usage_offered = commands.iter().any(|command| command.name == "usage");
+        }
         if !replies.send(Reply::Event(event)) {
             return;
         }
@@ -2707,10 +2718,14 @@ fn work(
 
         // Whatever has arrived, up to the end of a turn.
         while let Some(event) = session.next_event(PUMP) {
+            if let AgentEvent::Commands(commands) = &event {
+                usage_offered = commands.iter().any(|command| command.name == "usage");
+            }
             let finished = matches!(
                 event,
                 AgentEvent::Finished(_) | AgentEvent::Closed | AgentEvent::Failed(_)
             );
+            let turn_ended = matches!(&event, AgentEvent::Finished(_));
             // Told from here, where the agent speaks, and not left to the panel: the window is
             // drawn on demand, and one that is not on screen — another workspace, a person away from
             // the desk — is given no frames at all. A notice waiting for a frame waits for the person
@@ -2731,6 +2746,15 @@ fn work(
                 return;
             }
             if finished {
+                // The agent's own `/usage` block rides after the turn, silently: asked only of an
+                // agent that advertises the command, and at most once in USAGE_EVERY.
+                if turn_ended
+                    && usage_offered
+                    && usage_asked_at.is_none_or(|at| at.elapsed() >= USAGE_EVERY)
+                    && session.request_usage().is_ok()
+                {
+                    usage_asked_at = Some(Instant::now());
+                }
                 break;
             }
         }
