@@ -9,6 +9,7 @@ members = [
     "crates/ide-agents",
     "crates/ide-term",
     "crates/ide-git",
+    "crates/ide-files",
     "crates/andy-ide",
 ]
 

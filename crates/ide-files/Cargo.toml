@@ -1,0 +1,16 @@
+[package]
+name = "ide-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "File listing and operations for andy-ide"
+
+[dependencies]
+serde.workspace = true
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+toml.workspace = true

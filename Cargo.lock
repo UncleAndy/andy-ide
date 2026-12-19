@@ -3114,6 +3114,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-files"
+version = "0.5.1"
+dependencies = [
+ "serde",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "walkdir",
+]
+
+[[package]]
 name = "ide-git"
 version = "0.5.1"
 dependencies = [
