@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] — 2026-12-19
+
+A feature release: a new two-pane Files tab with file operations, a separate appearance and a full preview mode, plus metadata previews for audio, video, PDF, archives and AI model weights.
+
+### Files
+
+- New **Files** dock tab with two independent panes, starting at the project root and restoring their paths, sorting, columns, hidden-file switch and active side from `.andy-ide/files.json`.
+- Keyboard navigation (`arrows`, `PageUp`/`PageDown`, `Home`/`End`, `Tab`, `Enter`, `Backspace`, `Alt+Left`), column sorting, hidden files, per-pane marks (`Insert`/`Space`, `Ctrl+A`, `Ctrl+Shift+A`), mask selection (`+`, `-`, `*`, `/`), directory statistics and narrow scrollbars.
+- `F5 Copy`, `F6 Move`, `Shift+F6 Rename`, `F7 New folder`, `F8 Delete`, `F2 Refresh` and `F1 Terminal`: confirmations, target-path editing, detailed item/byte progress, overwrite/skip conflicts, cancellation, validation and centred dialogs with `Enter` confirmation.
+- Separate Files appearance in Settings: themes `Auto`, `MC`, `MC Dark` from Midnight Commander skins, fonts `Hack`/`JetBrains Mono`/`Geist Mono`, marked-row styles (`Color only`, `Bold`, `Underline`, `Inverse`, `Bold + underline`), separator colour, pane frames, full-height column dividers and footer statistics. Values are stored as `files_theme`, `files_font`, `files_mark_style` and `files_line_color`.
+- New workspace crate `ide-files` for listing, sorting, operations and archives; MIT attribution is in `crates/ide-files/NOTICE`.
+
+### Preview (F3)
+
+- Preview in the opposite pane: text with truncation marker, binary `file`-style description and hex dump, two-pass images with EXIF thumbnails and natural-size display for small images.
+- Audio header parameters and all tags through `lofty`; 3-second archive listing, virtual archive directory navigation on `Enter`, recursive extraction from archives with `F5 Copy`, and 13 archive families including ZIP, TAR variants (gz/bz2/xz/zst), 7z, RAR, ar/a/deb and single compressed files.
+- PDF first-page rendering via pure-Rust `hayro`; video container/stream/tag metadata via `ffprobe` with built-in MP4/MOV/MKV/WebM fallback; header-only metadata for `.safetensors`, `.gguf`, `.onnx` and `.basalt` model weights.
+- Non-text `Enter` opens the system application by association (`xdg-open`/`open`/`cmd start`) with an `Opening …` spinner and success/error status; text files still open in the editor.
+
+### Agent
+
+- After a finished turn, refresh the provider account limits with a silent `/usage` command when the agent supports it, at most once every ten seconds, captured off the conversation.
+
+### Tests
+
+- New unit and GUI tests cover the Files panel, selection, dialogs, theme/font/mark settings, operations, archive browsing/extraction, all preview kinds including model weight metadata, system-association opening and the agent `/usage` refresh.
+
 ## [0.5.1] — 2026-12-18
 
 A follow-up release to 0.5.0: the editor has its own colour schemes and fonts, every panel's top block and the Editor/Terminal inner tabs live in rounded bubbles with shared height controls, and the dock now uses `egui_stack`.
