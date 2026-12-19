@@ -40,8 +40,18 @@ pub struct SavedFiles {
 }
 
 enum FilesDialog {
-    MkDir { name: String, focus: bool },
-    Delete { paths: Vec<PathBuf> },
+    MkDir {
+        name: String,
+        focus: bool,
+    },
+    Delete {
+        paths: Vec<PathBuf>,
+    },
+    Rename {
+        path: PathBuf,
+        name: String,
+        focus: bool,
+    },
 }
 
 struct RunningOp {
@@ -253,6 +263,9 @@ impl Files {
                 }
                 if ui.button("New folder").clicked() {
                     self.begin_mkdir();
+                }
+                if ui.button("Rename").clicked() {
+                    self.begin_rename();
                 }
                 if ui.button("Delete").clicked() {
                     self.begin_delete();
@@ -468,6 +481,22 @@ impl Files {
         });
     }
 
+    fn begin_rename(&mut self) {
+        let Some(entry) = self.panes[self.active].cursor_entry() else {
+            self.status = "Nothing selected".to_owned();
+            return;
+        };
+        if entry.is_parent {
+            self.status = "Nothing selected".to_owned();
+            return;
+        }
+        self.dialog = Some(FilesDialog::Rename {
+            path: entry.path.clone(),
+            name: entry.name.clone(),
+            focus: true,
+        });
+    }
+
     fn start_op(&mut self, handle: OpHandle, title: &str) {
         self.status.clear();
         self.dialog = None;
@@ -485,6 +514,32 @@ impl Files {
             return;
         }
         self.start_op(ops::spawn_delete(paths), "Deleting");
+    }
+
+    fn do_rename(&mut self, path: PathBuf, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.status = "the name is empty".to_owned();
+            return;
+        }
+        if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+            self.status = "the name contains a separator or is . or ..".to_owned();
+            return;
+        }
+        let Some(parent) = path.parent() else {
+            self.status = "this item has no parent".to_owned();
+            return;
+        };
+        let target = parent.join(name);
+        if target == path {
+            self.status = "the name is unchanged".to_owned();
+            self.dialog = None;
+            return;
+        }
+        self.start_op(
+            ops::spawn_move_with(vec![path], target, ConflictPolicy::Ask),
+            "Renaming",
+        );
     }
 
     fn do_mkdir(&mut self, name: &str) {
@@ -631,6 +686,7 @@ impl Files {
         let mut close = false;
         let mut create = None;
         let mut delete = None;
+        let mut rename = None;
         match dialog {
             FilesDialog::MkDir { name, focus } => {
                 egui::Window::new("New folder")
@@ -676,11 +732,38 @@ impl Files {
                         });
                     });
             }
+            FilesDialog::Rename { path, name, focus } => {
+                egui::Window::new("Rename")
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(420.0)
+                    .show(ui.ctx(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Name");
+                            let response = ui.text_edit_singleline(name);
+                            if *focus {
+                                response.request_focus();
+                                *focus = false;
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Rename").clicked() {
+                                rename = Some((path.clone(), name.clone()));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+            }
         }
         if let Some(name) = create {
             self.do_mkdir(&name);
         } else if let Some(paths) = delete {
             self.do_delete(paths);
+        } else if let Some((path, name)) = rename {
+            self.do_rename(path, &name);
         } else if close {
             self.dialog = None;
         }
@@ -692,7 +775,9 @@ pub fn short_path(path: &Path) -> String {
     let text = path.display().to_string();
     if let Some(home) = std::env::var_os("HOME") {
         let home = home.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(home.as_ref()) {
+        if let Some(rest) = text.strip_prefix(home.as_ref())
+            && (rest.is_empty() || rest.starts_with(std::path::MAIN_SEPARATOR))
+        {
             return format!("~{rest}");
         }
     }
@@ -785,6 +870,26 @@ mod tests {
         let mut restored = Files::new();
         restored.restore_from(&workspace, project.path());
         assert_eq!(restored.panes[0].path, project.path());
+    }
+
+    #[test]
+    fn renaming_a_file_changes_its_name() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(project.path().join("a.txt"), "hello").unwrap();
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        files.panes[0].select_name("a.txt");
+        files.begin_rename();
+        files.do_rename(project.path().join("a.txt"), "b.txt");
+        for _ in 0..100 {
+            files.poll();
+            if files.op.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(project.path().join("b.txt").is_file());
+        assert!(!project.path().join("a.txt").exists());
     }
 
     #[test]

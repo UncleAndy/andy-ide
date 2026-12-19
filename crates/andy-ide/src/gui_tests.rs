@@ -15638,3 +15638,23 @@ mod the_files_panel {
         );
     }
 }
+
+mod the_files_panel_controls {
+    use super::*;
+
+    #[test]
+    fn the_top_band_has_the_file_buttons() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], None);
+        {
+            let app = gui.app_mut();
+            crate::app::show_panel(&mut app.dock, &mut app.state, Tab::Files);
+        }
+        gui.settle();
+        for label in ["Refresh", "Copy", "Move", "New folder", "Rename", "Delete"] {
+            assert!(
+                gui.harness.query_by_label(label).is_some(),
+                "the Files top band has no {label} button"
+            );
+        }
+    }
+}

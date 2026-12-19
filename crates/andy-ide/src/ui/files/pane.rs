@@ -473,7 +473,7 @@ impl Pane {
         let font = TextStyle::Body.resolve(ui.style());
         let arrow = if self.sort_desc { " v" } else { " ^" };
         let columns: [(&str, SortMode, bool, Align2); 4] = [
-            ("Name", SortMode::Type, true, Align2::LEFT_CENTER),
+            ("Name", SortMode::Name, true, Align2::LEFT_CENTER),
             (
                 "Size",
                 SortMode::Size,
@@ -770,7 +770,9 @@ fn pretty_path(path: &Path) -> String {
     let text = path.display().to_string();
     if let Some(home) = std::env::var_os("HOME") {
         let home = home.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(home.as_ref()) {
+        if let Some(rest) = text.strip_prefix(home.as_ref())
+            && (rest.is_empty() || rest.starts_with(std::path::MAIN_SEPARATOR))
+        {
             return format!("~{rest}");
         }
     }
