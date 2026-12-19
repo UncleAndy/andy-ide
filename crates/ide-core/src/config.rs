@@ -280,6 +280,9 @@ pub struct Config {
     /// How marked Files rows stand out beyond colour.
     #[serde(default, skip_serializing_if = "FilesMarkStyle::is_default")]
     pub files_mark_style: FilesMarkStyle,
+    /// The Files manager's separator colour; `None` follows the selected theme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_line_color: Option<[u8; 3]>,
     /// The editor's own monospace family.
     #[serde(default, skip_serializing_if = "EditorFont::is_default")]
     pub editor_font: EditorFont,
@@ -331,6 +334,7 @@ impl Default for Config {
             files_theme: FilesTheme::Auto,
             files_font: EditorFont::Hack,
             files_mark_style: FilesMarkStyle::Bold,
+            files_line_color: None,
             editor_font: EditorFont::Hack,
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
             tab_width: 4,
@@ -487,12 +491,14 @@ mod files_theme_tests {
         let changed = Config {
             files_font: EditorFont::GeistMono,
             files_mark_style: FilesMarkStyle::Inverse,
+            files_line_color: Some([255, 255, 255]),
             ..Config::default()
         };
         changed.save(&path).unwrap();
         let again = Config::load_or_default(&path);
         assert_eq!(again.files_font, EditorFont::GeistMono);
         assert_eq!(again.files_mark_style, FilesMarkStyle::Inverse);
+        assert_eq!(again.files_line_color, Some([255, 255, 255]));
         assert_eq!(again.editor_font, EditorFont::Hack);
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(!written.contains("files_theme = \"Auto\""));

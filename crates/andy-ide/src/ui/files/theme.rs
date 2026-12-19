@@ -31,7 +31,7 @@ pub struct PaneColors {
 /// blue marks and header, black on cyan selection.
 const MC: PaneColors = PaneColors {
     background: rgb(0x00, 0x00, 0xAA),
-    frame: rgb(0xC0, 0xC0, 0xC0),
+    frame: rgb(0xFF, 0xFF, 0xFF),
     mark_style: FilesMarkStyle::Bold,
     dir: rgb(0xFF, 0xFF, 0xFF),
     file: rgb(0xC0, 0xC0, 0xC0),
@@ -72,8 +72,13 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub fn pane_colors(ui: &Ui, theme: FilesTheme, mark_style: FilesMarkStyle) -> PaneColors {
-    match theme {
+pub fn pane_colors(
+    ui: &Ui,
+    theme: FilesTheme,
+    mark_style: FilesMarkStyle,
+    line_color: Option<[u8; 3]>,
+) -> PaneColors {
+    let mut colors = match theme {
         FilesTheme::Mc => PaneColors { mark_style, ..MC },
         FilesTheme::McDark => PaneColors {
             mark_style,
@@ -99,7 +104,11 @@ pub fn pane_colors(ui: &Ui, theme: FilesTheme, mark_style: FilesMarkStyle) -> Pa
                 header_bg: visuals.faint_bg_color,
             }
         }
+    };
+    if let Some([r, g, b]) = line_color {
+        colors.frame = rgb(r, g, b);
     }
+    colors
 }
 
 #[cfg(test)]
@@ -109,6 +118,7 @@ mod tests {
     #[test]
     fn the_named_files_themes_are_the_midnight_commander_palettes() {
         assert_eq!(MC.background, rgb(0x00, 0x00, 0xAA));
+        assert_eq!(MC.frame, rgb(0xFF, 0xFF, 0xFF));
         assert_eq!(MC.file, rgb(0xC0, 0xC0, 0xC0));
         assert_eq!(MC.exec, rgb(0x00, 0xFF, 0x00));
         assert_eq!(MC.cursor_bg, rgb(0x00, 0xAA, 0xAA));
@@ -116,5 +126,24 @@ mod tests {
         assert_eq!(MC_DARK.exec, rgb(0xFF, 0x00, 0xFF));
         assert_ne!(MC.background, MC_DARK.background);
         assert_ne!(MC.exec, MC_DARK.exec);
+    }
+
+    #[test]
+    fn the_line_colour_follows_mc_white_unless_the_theme_overrides_it() {
+        let ctx = egui::Context::default();
+        let mut mc = None;
+        let mut custom = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            mc = Some(pane_colors(ui, FilesTheme::Mc, FilesMarkStyle::Bold, None));
+            custom = Some(pane_colors(
+                ui,
+                FilesTheme::Mc,
+                FilesMarkStyle::Bold,
+                Some([1, 2, 3]),
+            ));
+        });
+        output.textures_delta.clear();
+        assert_eq!(mc.unwrap().frame, rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(custom.unwrap().frame, rgb(1, 2, 3));
     }
 }

@@ -539,8 +539,45 @@ fn files_section(ui: &mut egui::Ui, state: &mut AppState) {
     ui.weak("Besides colour, marked rows use bold, underline or inverse text and background.");
     ui.add_space(8.0);
 
+    ui.label("Lines");
+    let default_frame =
+        crate::ui::files::theme::pane_colors(ui, files_theme, mark_style, None).frame;
+    let mut rgb = state.config.files_line_color.unwrap_or([
+        default_frame.r(),
+        default_frame.g(),
+        default_frame.b(),
+    ]);
+    ui.horizontal(|ui| {
+        ui.label("Separator color");
+        if ui
+            .color_edit_button_srgb(&mut rgb)
+            .on_hover_text("Color of pane borders, header/footer and column separators")
+            .changed()
+        {
+            state.config.files_line_color = Some(rgb);
+            state.save_config();
+            ui.ctx().request_repaint();
+        }
+        ui.monospace(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
+        if state.config.files_line_color.is_some() && ui.button("Theme default").clicked() {
+            state.config.files_line_color = None;
+            state.save_config();
+            ui.ctx().request_repaint();
+        }
+    });
+    ui.weak(
+        "Applies to pane borders and column separators. MC uses white lines by default; the \
+         button returns to the selected theme's colour.",
+    );
+    ui.add_space(8.0);
+
     ui.label("Preview");
-    let colors = crate::ui::files::theme::pane_colors(ui, files_theme, mark_style);
+    let colors = crate::ui::files::theme::pane_colors(
+        ui,
+        files_theme,
+        mark_style,
+        state.config.files_line_color,
+    );
     let family = crate::editor::font::family(files_font);
     egui::Frame::new()
         .fill(colors.background)

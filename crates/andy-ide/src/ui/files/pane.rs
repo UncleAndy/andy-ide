@@ -621,11 +621,8 @@ impl Pane {
                 .with_clip_rect(cell)
                 .text(position, align, text, font.clone(), color);
             if index > 0 {
-                ui.painter().vline(
-                    cell.left(),
-                    cell.y_range().shrink(3.0),
-                    Stroke::new(1.0, colors.hidden.gamma_multiply(0.5)),
-                );
+                ui.painter()
+                    .vline(cell.left(), rect.y_range(), Stroke::new(1.0, colors.frame));
             }
             if response.clicked() {
                 output.clicked = true;
@@ -739,6 +736,26 @@ impl Pane {
                                 Stroke::new(2.0, colors.marked),
                                 StrokeKind::Inside,
                             );
+                        }
+                        let mut boundary = rect.left();
+                        let mut has_column = false;
+                        for (index, shown) in [
+                            (0, true),
+                            (1, self.columns.size),
+                            (2, self.columns.modified),
+                            (3, self.columns.file_type),
+                        ] {
+                            if !shown {
+                                continue;
+                            }
+                            if has_column {
+                                painter.line_segment(
+                                    [pos2(boundary, rect.top()), pos2(boundary, rect.bottom())],
+                                    Stroke::new(1.0, colors.frame),
+                                );
+                            }
+                            boundary += widths[index];
+                            has_column = true;
                         }
                         if entry.hidden {
                             let alpha = if is_cursor && active || is_marked {
@@ -872,7 +889,7 @@ impl Pane {
             ],
             Stroke::new(1.0, colors.frame),
         );
-        let font = TextStyle::Small.resolve(ui.style());
+        let font = TextStyle::Body.resolve(ui.style());
         let (text, color) = match &self.error {
             Some(error) => (error.clone(), ui.visuals().error_fg_color),
             None => (self.status_text(), colors.header),
