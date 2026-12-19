@@ -15701,3 +15701,76 @@ mod the_files_scrollbar {
         );
     }
 }
+
+mod the_files_dialogs_and_terminal {
+    use super::*;
+
+    #[test]
+    fn enter_confirms_the_new_folder_dialog() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], None);
+        {
+            let app = gui.app_mut();
+            crate::app::show_panel(&mut app.dock, &mut app.state, Tab::Files);
+        }
+        gui.settle();
+        gui.harness.key_press(egui::Key::F7);
+        gui.settle();
+        type_text(&mut gui, "made-by-enter");
+        gui.harness.key_press(egui::Key::Enter);
+        gui.settle();
+        let root = gui
+            .app()
+            .state
+            .project
+            .as_ref()
+            .expect("project")
+            .root()
+            .to_path_buf();
+        assert!(
+            root.join("made-by-enter").is_dir(),
+            "Enter did not confirm the New folder dialog"
+        );
+    }
+
+    #[test]
+    fn f1_opens_the_terminal_at_the_active_files_pane() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], None);
+        {
+            let app = gui.app_mut();
+            crate::app::show_panel(&mut app.dock, &mut app.state, Tab::Files);
+        }
+        gui.settle();
+        let root = gui
+            .app()
+            .state
+            .project
+            .as_ref()
+            .expect("project")
+            .root()
+            .to_path_buf();
+        let inside = root.join("from-files");
+        std::fs::create_dir(&inside).unwrap();
+        gui.app_mut().state.files.panes[0]
+            .navigate(&inside, None)
+            .unwrap();
+        gui.settle();
+        gui.harness.key_press(egui::Key::F1);
+        gui.settle();
+        assert!(
+            gui.app().dock.find_tab(&Tab::Terminal).is_some(),
+            "F1 did not bring the terminal panel back"
+        );
+        assert_eq!(
+            gui.app_mut()
+                .dock
+                .find_active_focused()
+                .map(|(_, tab)| *tab),
+            Some(Tab::Terminal),
+            "F1 did not put the terminal in front"
+        );
+        assert!(
+            gui.app().state.terminal.pane_count() >= 1,
+            "F1 did not open a shell"
+        );
+    }
+}

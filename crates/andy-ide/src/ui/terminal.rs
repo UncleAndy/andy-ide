@@ -360,6 +360,8 @@ pub struct Terminal {
     pub shown_rect: Option<egui::Rect>,
     /// A link that was `Ctrl`-clicked this frame, for the application to act on.
     link_clicked: Option<ide_term::link::Link>,
+    /// Take the keyboard on the next draw, used when Files opens a terminal here.
+    focus_on_show: bool,
 }
 
 /// The colour under selected cells.
@@ -440,6 +442,7 @@ impl Terminal {
             shown: false,
             shown_rect: None,
             link_clicked: None,
+            focus_on_show: false,
             restored: None,
             engaged: false,
         }
@@ -475,6 +478,7 @@ impl Terminal {
         self.active = 0;
         self.error = None;
         self.focused = false;
+        self.focus_on_show = false;
         self.last_key_at = None;
         self.shown = false;
         self.restored = None;
@@ -581,6 +585,27 @@ impl Terminal {
     /// A second shell is a second `Session`, not a second view of the first: it has
     /// its own process, its own screen and its own selection.
     pub fn new_pane(&mut self) {
+        self.new_pane_with_cwd(None);
+    }
+
+    /// Starts another shell in `dir` while keeping the project's root as the
+    /// default for later panes. Used by Files' F1: the terminal opens where the
+    /// active pane is looking.
+    pub fn new_pane_at(&mut self, dir: &std::path::Path) {
+        self.new_pane_with_cwd(Some(dir));
+    }
+
+    /// Opens a shell at `dir` and puts the terminal panel in front of it. A
+    /// project's restored panes are started first so they are not lost.
+    pub fn open_pane_at(&mut self, dir: &std::path::Path) {
+        if self.panes.is_empty() && self.restored.is_some() {
+            self.ensure_started(self.cols, self.rows);
+        }
+        self.new_pane_at(dir);
+        self.focus_on_show = true;
+    }
+
+    fn new_pane_with_cwd(&mut self, dir: Option<&std::path::Path>) {
         let id = self.next_id;
         let history_file = self.history_file(id);
         let env = history_env(history_file.as_deref());
@@ -589,7 +614,7 @@ impl Terminal {
             self.scrollback,
             self.cols,
             self.rows,
-            self.cwd.as_deref(),
+            dir.or(self.cwd.as_deref()),
             None,
             &env,
         ) {
@@ -898,6 +923,10 @@ impl Terminal {
     /// Draws the screen and lets the user type into it.
     pub fn show(&mut self, ui: &mut Ui, inner_tabs_height: f32) {
         self.shown = true;
+        if self.focus_on_show {
+            self.focused = true;
+            self.focus_on_show = false;
+        }
         let switched = self.session_strip(ui, inner_tabs_height);
         let width = ui.available_width();
         let height = ui.available_height();
@@ -2819,6 +2848,24 @@ mod ipc {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         restored.shutdown();
+    }
+
+    #[test]
+    fn open_pane_at_starts_in_the_named_directory() {
+        let project = tempfile::tempdir().unwrap();
+        let inside = project.path().join("inside-files");
+        std::fs::create_dir(&inside).unwrap();
+        let mut terminal = Terminal::new();
+        terminal.cwd = Some(project.path().to_path_buf());
+        terminal.shell = "sh".to_owned();
+        terminal.open_pane_at(&inside);
+        terminal.write(b"pwd\n").unwrap();
+        assert!(
+            wait_for(&terminal, "inside-files"),
+            "the new shell did not start in the Files directory: {}",
+            terminal.contents()
+        );
+        terminal.shutdown();
     }
 
     #[test]

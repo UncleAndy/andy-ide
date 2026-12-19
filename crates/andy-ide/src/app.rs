@@ -520,6 +520,10 @@ impl App {
             show_panel(&mut self.dock, &mut self.state, Tab::Editor);
             ui.ctx().request_repaint();
         }
+        if std::mem::take(&mut self.state.terminal_asked) {
+            show_panel(&mut self.dock, &mut self.state, Tab::Terminal);
+            ui.ctx().request_repaint();
+        }
         // The panel is cheap to keep pointed at the right repository: only a change
         // of project does any work here, and only the panel re-reads the status.
         let root = self.state.project.as_ref().map(|project| project.root());

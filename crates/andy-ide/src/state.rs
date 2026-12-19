@@ -330,6 +330,9 @@ pub struct AppState {
     /// A file was opened from another panel, and the editor is wanted in front: a file opened
     /// while the terminal stood in the centre is a file the person cannot see.
     pub editor_asked: bool,
+    /// The terminal was asked for by another panel (Files' F1), so the terminal panel
+    /// must come to the front after the dock has been drawn.
+    pub terminal_asked: bool,
     /// A project the person asked to open from the `Project` menu.
     ///
     /// The menu knows the state, and a move to another project also rearranges the window: the
@@ -543,6 +546,7 @@ impl AppState {
             last_write: 0.0,
             switch_asked: None,
             editor_asked: false,
+            terminal_asked: false,
             folder: crate::ui::folder::FolderDialog::default(),
             settings: crate::ui::settings::Settings::default(),
             naming: None,

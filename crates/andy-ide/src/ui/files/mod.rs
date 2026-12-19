@@ -22,6 +22,7 @@ use pane::{EnterResult, Pane};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilesAction {
     OpenFile(PathBuf),
+    OpenTerminal(PathBuf),
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -268,6 +269,7 @@ impl Files {
         }
 
         let header_height = f32::from(header_height.clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX));
+        let panel_rect = ui.max_rect();
         let mut action = self.handle_keys(ui);
         crate::ui::top_band(ui, header_height, |ui| {
             ui.horizontal_centered(|ui| {
@@ -336,17 +338,25 @@ impl Files {
                 }
             }
         }
-        self.function_bar(ui);
-        self.show_dialogs(ui);
+        if let Some(from_bar) = self.function_bar(ui) {
+            action = Some(from_bar);
+        }
+        self.show_dialogs(ui, panel_rect);
         action
     }
 
     /// The function-key bar of an orthodox two-pane manager: at the bottom,
     /// where the eye lands after reading the panes. Shift changes F6 from Move
     /// to Rename, exactly as the button says while Shift is held.
-    fn function_bar(&mut self, ui: &mut Ui) {
+    fn function_bar(&mut self, ui: &mut Ui) -> Option<FilesAction> {
         let shift = ui.input(|input| input.modifiers.shift);
+        let mut action = None;
         ui.horizontal(|ui| {
+            if ui.button("F1 Terminal").clicked() {
+                action = Some(FilesAction::OpenTerminal(
+                    self.panes[self.active].path.clone(),
+                ));
+            }
             if ui.button("F2 Refresh").clicked() {
                 self.active_pane().refresh();
                 self.settings_changed = true;
@@ -368,6 +378,7 @@ impl Files {
                 self.begin_delete();
             }
         });
+        action
     }
 
     /// Reads the keys that belong to the pane, and only those. The panel is
@@ -382,6 +393,7 @@ impl Files {
         let mut action = None;
         let mut next_pane = false;
         let mut refresh = false;
+        let mut terminal_key = false;
         let mut copy = false;
         let mut move_key = false;
         let mut rename_key = false;
@@ -402,6 +414,9 @@ impl Files {
         ui.input_mut(|input| {
             if input.consume_key(Modifiers::SHIFT, Key::F6) {
                 rename_key = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::F1) {
+                terminal_key = true;
             }
             if input.consume_key(Modifiers::NONE, Key::F2) {
                 refresh = true;
@@ -470,6 +485,11 @@ impl Files {
         if refresh {
             self.active_pane().refresh();
             self.settings_changed = true;
+        }
+        if terminal_key {
+            action = Some(FilesAction::OpenTerminal(
+                self.panes[self.active].path.clone(),
+            ));
         }
         if copy {
             self.begin_copy();
@@ -726,14 +746,13 @@ impl Files {
         self.op.is_some() || self.conflict.is_some()
     }
 
-    fn show_dialogs(&mut self, ui: &mut Ui) {
+    fn show_dialogs(&mut self, ui: &mut Ui, panel_rect: egui::Rect) {
         if let Some(conflict) = self.conflict.as_mut() {
             let mut answer = None;
-            egui::Window::new("Replace?")
-                .collapsible(false)
-                .resizable(false)
+            centered_window("Replace?", panel_rect)
                 .default_width(380.0)
                 .show(ui.ctx(), |ui| {
+                    let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.label(format!(
                         "{} -> {} already exists",
                         conflict.src.display(),
@@ -757,6 +776,9 @@ impl Files {
                             answer = Some(ConflictChoice::Cancel);
                         }
                     });
+                    if enter {
+                        answer = Some(ConflictChoice::Overwrite);
+                    }
                 });
             if let Some(answer) = answer {
                 let _ = conflict.reply.send(answer);
@@ -768,9 +790,7 @@ impl Files {
         if let Some(op) = self.op.as_ref() {
             let mut cancel = false;
             let progress = &op.progress;
-            egui::Window::new(&op.title)
-                .collapsible(false)
-                .resizable(false)
+            centered_window(op.title.as_str(), panel_rect)
                 .default_width(440.0)
                 .show(ui.ctx(), |ui| {
                     let items_ratio = if progress.total_items == 0 {
@@ -832,11 +852,10 @@ impl Files {
                 target,
                 focus,
             } => {
-                egui::Window::new(kind.label())
-                    .collapsible(false)
-                    .resizable(false)
+                centered_window(kind.label(), panel_rect)
                     .default_width(480.0)
                     .show(ui.ctx(), |ui| {
+                        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
                         ui.label(format!("{} item(s)", sources.len()));
                         for source in sources.iter().take(6) {
                             ui.weak(short_path(source));
@@ -846,7 +865,8 @@ impl Files {
                         }
                         ui.add_space(6.0);
                         ui.label("To");
-                        let response = ui.text_edit_singleline(target);
+                        let response =
+                            ui.add(egui::TextEdit::singleline(target).hint_text("target path"));
                         if *focus {
                             response.request_focus();
                             *focus = false;
@@ -860,17 +880,20 @@ impl Files {
                                 close = true;
                             }
                         });
+                        if enter {
+                            transfer = Some((*kind, sources.clone(), target.clone()));
+                        }
                     });
             }
             FilesDialog::MkDir { name, focus } => {
-                egui::Window::new("New folder")
-                    .collapsible(false)
-                    .resizable(false)
+                centered_window("New folder", panel_rect)
                     .default_width(360.0)
                     .show(ui.ctx(), |ui| {
+                        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
                         ui.horizontal(|ui| {
                             ui.label("Name");
-                            let response = ui.text_edit_singleline(name);
+                            let response =
+                                ui.add(egui::TextEdit::singleline(name).hint_text("name"));
                             if *focus {
                                 response.request_focus();
                                 *focus = false;
@@ -885,14 +908,16 @@ impl Files {
                                 close = true;
                             }
                         });
+                        if enter {
+                            create = Some(name.clone());
+                        }
                     });
             }
             FilesDialog::Delete { paths } => {
-                egui::Window::new("Delete")
-                    .collapsible(false)
-                    .resizable(false)
+                centered_window("Delete", panel_rect)
                     .default_width(420.0)
                     .show(ui.ctx(), |ui| {
+                        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
                         ui.label(format!("{} item(s) are deleted permanently.", paths.len()));
                         ui.label("There is no undo in this window.");
                         ui.add_space(6.0);
@@ -904,17 +929,20 @@ impl Files {
                                 close = true;
                             }
                         });
+                        if enter {
+                            delete = Some(paths.clone());
+                        }
                     });
             }
             FilesDialog::Rename { path, name, focus } => {
-                egui::Window::new("Rename")
-                    .collapsible(false)
-                    .resizable(false)
+                centered_window("Rename", panel_rect)
                     .default_width(420.0)
                     .show(ui.ctx(), |ui| {
+                        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
                         ui.horizontal(|ui| {
                             ui.label("Name");
-                            let response = ui.text_edit_singleline(name);
+                            let response =
+                                ui.add(egui::TextEdit::singleline(name).hint_text("name"));
                             if *focus {
                                 response.request_focus();
                                 *focus = false;
@@ -929,6 +957,9 @@ impl Files {
                                 close = true;
                             }
                         });
+                        if enter {
+                            rename = Some((path.clone(), name.clone()));
+                        }
                     });
             }
         }
@@ -944,6 +975,15 @@ impl Files {
             self.dialog = None;
         }
     }
+}
+
+fn centered_window<'a>(title: &'a str, panel: egui::Rect) -> egui::Window<'a> {
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .fixed_pos(panel.center())
+        .constrain_to(panel)
 }
 
 fn expand_tilde(text: &str) -> PathBuf {
@@ -982,6 +1022,10 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
             FilesAction::OpenFile(path) => {
                 state.editor_asked = true;
                 state.pending.push(Action::OpenFile(path));
+            }
+            FilesAction::OpenTerminal(path) => {
+                state.terminal.open_pane_at(&path);
+                state.terminal_asked = true;
             }
         }
     }
