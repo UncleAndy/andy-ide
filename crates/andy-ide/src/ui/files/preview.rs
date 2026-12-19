@@ -3,11 +3,20 @@
 //! smaller decode first, then the full decode replaces it.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
+
+use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::font::FontQuery;
+use hayro::hayro_syntax::Pdf;
+use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::vello_cpu::peniko::ImageAlphaType;
+use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 
 use egui::{
     Align2, ColorImage, Context, Rect, RichText, Sense, Stroke, StrokeKind, TextStyle,
@@ -27,10 +36,11 @@ const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 const QUICK_MAX_SIDE: u32 = 384;
 const FULL_MAX_SIDE: u32 = 1024;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ImageMeta {
     width: usize,
     height: usize,
+    note: Option<String>,
 }
 
 struct Request {
@@ -165,7 +175,8 @@ impl PreviewPane {
                     self.content = Content::Error(message);
                 } else {
                     // Keep the quick picture when only the full decode failed.
-                    if let Content::Image { meta, .. } = self.content {
+                    if let Content::Image { meta, .. } = &self.content {
+                        let meta = meta.clone();
                         self.content = Content::Image {
                             meta,
                             refining: false,
@@ -258,10 +269,12 @@ impl PreviewPane {
                     }
                     Content::Image { meta, refining } => {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("{}×{}", meta.width, meta.height))
-                                    .color(colors.header),
-                            );
+                            let mut label = format!("{}×{}", meta.width, meta.height);
+                            if let Some(note) = &meta.note {
+                                label.push_str(" · ");
+                                label.push_str(note);
+                            }
+                            ui.label(RichText::new(label).color(colors.header));
                             if *refining {
                                 ui.label(RichText::new("Loading full image…").color(colors.header));
                             }
@@ -320,6 +333,39 @@ fn fast_worker(
                 id,
                 text: format!("Directory\n\n{}\n\n{count} items", path.display()),
             });
+            continue;
+        }
+        if is_video_path(path) {
+            let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            let text = video_preview(path, size);
+            let _ = res_tx.send(Response::Text { id, text });
+            continue;
+        }
+        if is_pdf_path(path) {
+            let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            if size > MAX_IMAGE_BYTES {
+                let _ = res_tx.send(Response::Error {
+                    id,
+                    message: format!("PDF is too large to preview ({size} bytes)"),
+                });
+                continue;
+            }
+            let text = match std::fs::read(path) {
+                Ok(bytes) => match render_pdf_first_page(bytes) {
+                    Ok((image, meta)) => {
+                        let _ = res_tx.send(Response::Image {
+                            id,
+                            image,
+                            meta,
+                            refining: false,
+                        });
+                        continue;
+                    }
+                    Err(error) => format!("PDF file ({size} bytes)\nCould not render PDF: {error}"),
+                },
+                Err(error) => format!("PDF file ({size} bytes)\nCould not read PDF: {error}"),
+            };
+            let _ = res_tx.send(Response::Text { id, text });
             continue;
         }
         if is_audio_path(path) {
@@ -462,6 +508,473 @@ fn full_worker(full_rx: Receiver<(u64, Vec<u8>)>, res_tx: Sender<Response>) {
     }
 }
 
+fn looks_like_transport_stream(path: &Path) -> bool {
+    let mut head = [0u8; 400];
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(read) = file.read(&mut head) else {
+        return false;
+    };
+    let bytes = &head[..read];
+    [0usize, 4].into_iter().any(|start| {
+        bytes.len() >= start + 377
+            && [0usize, 188, 376]
+                .into_iter()
+                .all(|offset| bytes[start + offset] == 0x47)
+    })
+}
+
+fn is_video_path(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(extension.as_deref(), Some("ts" | "m2ts" | "mts" | "m2t")) {
+        return looks_like_transport_stream(path);
+    }
+    matches!(
+        extension.as_deref(),
+        Some(
+            "mp4"
+                | "m4v"
+                | "mov"
+                | "qt"
+                | "mkv"
+                | "webm"
+                | "avi"
+                | "divx"
+                | "flv"
+                | "f4v"
+                | "mpg"
+                | "mpeg"
+                | "vob"
+                | "evob"
+                | "ogv"
+                | "wmv"
+                | "asf"
+                | "3gp"
+                | "3g2"
+                | "mxf"
+                | "rm"
+                | "rmvb"
+                | "ivf"
+                | "y4m"
+        )
+    )
+}
+
+fn video_preview(path: &Path, size: u64) -> String {
+    if let Some(json) = ffprobe_json(path) {
+        return format_ffprobe_json(&json, size);
+    }
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match extension.as_str() {
+        "mp4" | "m4v" | "mov" | "qt" => {
+            if let Some(text) = mp4_video_info(path, size) {
+                return text;
+            }
+        }
+        "mkv" | "webm" => {
+            if let Some(text) = matroska_video_info(path, size) {
+                return text;
+            }
+        }
+        _ => {}
+    }
+    format!(
+        "Video file ({size} bytes)\nType: {extension}\n\nDetailed video information requires ffprobe in PATH."
+    )
+}
+
+fn ffprobe_json(path: &Path) -> Option<serde_json::Value> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+fn format_ffprobe_json(json: &serde_json::Value, size: u64) -> String {
+    let mut out = format!("Video file ({size} bytes)\n");
+    if let Some(format) = json.get("format") {
+        if let Some(name) = format
+            .get("format_name")
+            .and_then(serde_json::Value::as_str)
+        {
+            out.push_str(&format!("Container: {name}"));
+            if let Some(long) = format
+                .get("format_long_name")
+                .and_then(serde_json::Value::as_str)
+            {
+                out.push_str(&format!(" ({long})"));
+            }
+            out.push('\n');
+        }
+        if let Some(seconds) = format
+            .get("duration")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|seconds| *seconds > 0.0)
+        {
+            out.push_str(&format!(
+                "Duration: {}\n",
+                format_duration(seconds.round() as u64)
+            ));
+        }
+        if let Some(bitrate) = format
+            .get("bit_rate")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|bitrate| *bitrate > 0)
+        {
+            out.push_str(&format!(
+                "Overall bitrate: {} kbps\n",
+                (bitrate + 500) / 1000
+            ));
+        }
+        if let Some(tags) = format.get("tags").and_then(serde_json::Value::as_object) {
+            push_json_tags(&mut out, tags, "");
+        }
+    }
+    let mut video_index = 0;
+    let mut audio_index = 0;
+    let mut subtitle_index = 0;
+    let mut other_index = 0;
+    if let Some(streams) = json.get("streams").and_then(serde_json::Value::as_array) {
+        for stream in streams {
+            let kind = stream
+                .get("codec_type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("stream");
+            let (label, index) = match kind {
+                "video" => {
+                    video_index += 1;
+                    ("Video", video_index)
+                }
+                "audio" => {
+                    audio_index += 1;
+                    ("Audio", audio_index)
+                }
+                "subtitle" => {
+                    subtitle_index += 1;
+                    ("Subtitle", subtitle_index)
+                }
+                _ => {
+                    other_index += 1;
+                    ("Stream", other_index)
+                }
+            };
+            out.push_str(&format!("\n{label} #{index}\n"));
+            if let Some(codec) = stream.get("codec_name").and_then(serde_json::Value::as_str) {
+                if let Some(long) = stream
+                    .get("codec_long_name")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    out.push_str(&format!("  Codec: {codec} ({long})\n"));
+                } else {
+                    out.push_str(&format!("  Codec: {codec}\n"));
+                }
+            }
+            if let Some(profile) = stream.get("profile").and_then(serde_json::Value::as_str) {
+                out.push_str(&format!("  Profile: {profile}\n"));
+            }
+            if let (Some(width), Some(height)) = (
+                stream.get("width").and_then(serde_json::Value::as_u64),
+                stream.get("height").and_then(serde_json::Value::as_u64),
+            ) {
+                out.push_str(&format!("  Size: {width}×{height}\n"));
+            }
+            if let Some(rate) = stream
+                .get("avg_frame_rate")
+                .or_else(|| stream.get("r_frame_rate"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(format_frame_rate)
+            {
+                out.push_str(&format!("  Frame rate: {rate}\n"));
+            }
+            if let Some(pixel_format) = stream.get("pix_fmt").and_then(serde_json::Value::as_str) {
+                out.push_str(&format!("  Pixel format: {pixel_format}\n"));
+            }
+            if let Some(sample_rate) = stream
+                .get("sample_rate")
+                .and_then(serde_json::Value::as_str)
+            {
+                out.push_str(&format!("  Sample rate: {sample_rate} Hz\n"));
+            }
+            if let Some(channels) = stream.get("channels").and_then(serde_json::Value::as_u64) {
+                out.push_str(&format!("  Channels: {channels}"));
+                if let Some(layout) = stream
+                    .get("channel_layout")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    out.push_str(&format!(" ({layout})"));
+                }
+                out.push('\n');
+            }
+            if let Some(bits) = stream
+                .get("bits_per_sample")
+                .or_else(|| stream.get("bits_per_raw_sample"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|bits| *bits != "0")
+            {
+                out.push_str(&format!("  Bit depth: {bits} bit\n"));
+            }
+            if let Some(bitrate) = stream
+                .get("bit_rate")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|bitrate| *bitrate > 0)
+            {
+                out.push_str(&format!("  Bitrate: {} kbps\n", (bitrate + 500) / 1000));
+            }
+            if let Some(duration) = stream
+                .get("duration")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|seconds| *seconds > 0.0)
+            {
+                out.push_str(&format!(
+                    "  Duration: {}\n",
+                    format_duration(duration.round() as u64)
+                ));
+            }
+            if let Some(color_space) = stream
+                .get("color_space")
+                .and_then(serde_json::Value::as_str)
+            {
+                out.push_str(&format!("  Color: {color_space}\n"));
+            }
+            if let Some(tags) = stream.get("tags").and_then(serde_json::Value::as_object) {
+                push_json_tags(&mut out, tags, "  ");
+            }
+        }
+    }
+    if out.lines().count() <= 1 {
+        out.push_str("No detailed video information.\n");
+    }
+    out
+}
+
+fn push_json_tags(
+    out: &mut String,
+    tags: &serde_json::Map<String, serde_json::Value>,
+    indent: &str,
+) {
+    for (key, value) in tags {
+        let value = match value {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        out.push_str(&format!("{indent}Tag {key}: {value}\n"));
+    }
+}
+
+fn format_frame_rate(value: &str) -> Option<String> {
+    let (numerator, denominator) = value.split_once('/')?;
+    let numerator: f64 = numerator.parse().ok()?;
+    let denominator: f64 = denominator.parse().ok()?;
+    if numerator <= 0.0 || denominator <= 0.0 {
+        return None;
+    }
+    let fps = numerator / denominator;
+    if (fps - fps.round()).abs() < 0.0005 {
+        Some(format!("{:.0} fps", fps))
+    } else {
+        Some(format!("{fps:.3} fps"))
+    }
+}
+
+fn mp4_video_info(path: &Path, size: u64) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let mp4 = mp4::Mp4Reader::read_header(BufReader::new(file), length).ok()?;
+    let mut out = format!(
+        "Video file ({size} bytes)\nContainer: MP4 / QuickTime\nDuration: {}\n",
+        format_duration(mp4.duration().as_secs())
+    );
+    let mut video_index = 0;
+    let mut audio_index = 0;
+    let mut subtitle_index = 0;
+    for track in mp4.tracks().values() {
+        let kind = track.track_type().ok()?;
+        let label = match kind {
+            mp4::TrackType::Video => {
+                video_index += 1;
+                format!("Video #{video_index}")
+            }
+            mp4::TrackType::Audio => {
+                audio_index += 1;
+                format!("Audio #{audio_index}")
+            }
+            mp4::TrackType::Subtitle => {
+                subtitle_index += 1;
+                format!("Subtitle #{subtitle_index}")
+            }
+        };
+        out.push_str(&format!("\n{label}\n"));
+        if let Ok(media) = track.media_type() {
+            out.push_str(&format!("  Codec: {media:?}\n"));
+        }
+        if let Ok(fourcc) = track.box_type() {
+            out.push_str(&format!("  FourCC: {fourcc}\n"));
+        }
+        match kind {
+            mp4::TrackType::Video => {
+                let width = track.width();
+                let height = track.height();
+                if width > 0 && height > 0 {
+                    out.push_str(&format!("  Size: {width}×{height}\n"));
+                }
+                let fps = track.frame_rate();
+                if fps > 0.0 {
+                    out.push_str(&format!("  Frame rate: {fps:.3} fps\n"));
+                }
+            }
+            mp4::TrackType::Audio => {
+                if let Ok(sample) = track.sample_freq_index() {
+                    out.push_str(&format!("  Sample rate: {} Hz\n", sample.freq()));
+                }
+                if let Ok(channels) = track.channel_config() {
+                    out.push_str(&format!("  Channels: {channels}\n"));
+                }
+            }
+            _ => {}
+        }
+        if track.bitrate() > 0 {
+            out.push_str(&format!("  Bitrate: {} kbps\n", track.bitrate() / 1000));
+        }
+        if !track.language().is_empty() && track.language() != "und" {
+            out.push_str(&format!("  Language: {}\n", track.language()));
+        }
+    }
+    Some(out)
+}
+
+fn matroska_video_info(path: &Path, size: u64) -> Option<String> {
+    let file = matroska::open(path).ok()?;
+    let mut out = format!("Video file ({size} bytes)\nContainer: Matroska / WebM\n");
+    if let Some(duration) = file.info.duration {
+        out.push_str(&format!(
+            "Duration: {}\n",
+            format_duration(duration.as_secs())
+        ));
+    }
+    if let Some(title) = &file.info.title {
+        out.push_str(&format!("Title: {title}\n"));
+    }
+    let mut video_index = 0;
+    let mut audio_index = 0;
+    let mut subtitle_index = 0;
+    for track in &file.tracks {
+        let label = match track.tracktype {
+            matroska::Tracktype::Video => {
+                video_index += 1;
+                format!("Video #{video_index}")
+            }
+            matroska::Tracktype::Audio => {
+                audio_index += 1;
+                format!("Audio #{audio_index}")
+            }
+            matroska::Tracktype::Subtitle => {
+                subtitle_index += 1;
+                format!("Subtitle #{subtitle_index}")
+            }
+            _ => "Track".to_owned(),
+        };
+        out.push_str(&format!("\n{label}\n"));
+        if let Some(codec) = &track.codec_name {
+            out.push_str(&format!("  Codec: {} ({})\n", codec, track.codec_id));
+        } else {
+            out.push_str(&format!("  Codec: {}\n", track.codec_id));
+        }
+        if let Some(name) = &track.name {
+            out.push_str(&format!("  Name: {name}\n"));
+        }
+        match &track.settings {
+            matroska::Settings::Video(video) => {
+                out.push_str(&format!(
+                    "  Size: {}×{}\n",
+                    video.pixel_width, video.pixel_height
+                ));
+            }
+            matroska::Settings::Audio(audio) => {
+                out.push_str(&format!("  Sample rate: {} Hz\n", audio.sample_rate));
+                out.push_str(&format!("  Channels: {}\n", audio.channels));
+                if let Some(bits) = audio.bit_depth {
+                    out.push_str(&format!("  Bit depth: {bits} bit\n"));
+                }
+            }
+            matroska::Settings::None => {}
+        }
+    }
+    Some(out)
+}
+
+fn is_pdf_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
+fn render_pdf_first_page(bytes: Vec<u8>) -> Result<(ColorImage, ImageMeta), String> {
+    let pdf = Pdf::new(bytes).map_err(|error| error.to_string())?;
+    let page_count = pdf.pages().len();
+    let page = pdf
+        .pages()
+        .first()
+        .ok_or_else(|| "the PDF has no pages".to_owned())?;
+    let (page_width, page_height) = page.render_dimensions();
+    let max_side = page_width.max(page_height).max(1.0);
+    let scale = (FULL_MAX_SIDE as f32 / max_side).clamp(0.2, 2.0);
+    let cache = RenderCache::new();
+    let interpreter_settings = InterpreterSettings {
+        font_resolver: Arc::new(|query| match query {
+            FontQuery::Standard(font) => Some(font.get_font_data()),
+            FontQuery::Fallback(fallback) => Some(fallback.pick_standard_font().get_font_data()),
+        }),
+        ..Default::default()
+    };
+    let pixmap = render(
+        page,
+        &cache,
+        &interpreter_settings,
+        &RenderSettings::default(),
+        &PixmapSettings {
+            x_scale: scale,
+            y_scale: scale,
+            bg_color: WHITE,
+        },
+    );
+    let width = usize::from(pixmap.width());
+    let height = usize::from(pixmap.height());
+    let rgba = pixmap.take_rgba8(ImageAlphaType::Alpha);
+    let image = ColorImage::from_rgba_unmultiplied([width, height], &rgba);
+    Ok((
+        image,
+        ImageMeta {
+            width: page_width.round() as usize,
+            height: page_height.round() as usize,
+            note: Some(format!("PDF · page 1 / {page_count}")),
+        },
+    ))
+}
+
 fn is_audio_path(path: &Path) -> bool {
     let extension = path
         .extension()
@@ -481,7 +994,6 @@ fn is_audio_path(path: &Path) -> bool {
                 | "m4a"
                 | "m4b"
                 | "m4p"
-                | "mp4"
                 | "wav"
                 | "wave"
                 | "aif"
@@ -867,7 +1379,14 @@ fn decode_exif_thumbnail(bytes: &[u8]) -> Option<(ColorImage, ImageMeta)> {
         .and_then(|field| field.value.get_uint(0))
         .map(|value| value as usize)
         .unwrap_or(thumb_meta.height);
-    Some((image, ImageMeta { width, height }))
+    Some((
+        image,
+        ImageMeta {
+            width,
+            height,
+            note: None,
+        },
+    ))
 }
 
 fn decode_image(bytes: &[u8], max_side: u32) -> Option<(ColorImage, ImageMeta)> {
@@ -881,7 +1400,11 @@ fn decode_image(bytes: &[u8], max_side: u32) -> Option<(ColorImage, ImageMeta)> 
     let (out_width, out_height, pixels) = downscale_rgba(rgba.as_raw(), width, height, max_side);
     Some((
         ColorImage::from_rgba_unmultiplied([out_width, out_height], &pixels),
-        ImageMeta { width, height },
+        ImageMeta {
+            width,
+            height,
+            note: None,
+        },
     ))
 }
 
@@ -1047,5 +1570,119 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("the archive preview did not arrive");
+    }
+
+    fn minimal_pdf() -> Vec<u8> {
+        let content = "BT /F1 24 Tf 20 40 Td (Hello PDF) Tj ET";
+        let mut body = String::from("%PDF-1.4\n");
+        let objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_owned(),
+            format!("4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n", content.len(), content),
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned(),
+        ];
+        let mut offsets = Vec::new();
+        for object in &objects {
+            offsets.push(body.len());
+            body.push_str(object);
+        }
+        let xref_offset = body.len();
+        body.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            body.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        body.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        body.into_bytes()
+    }
+
+    #[test]
+    fn a_pdf_previews_its_first_page_as_an_image() {
+        let (image, meta) = render_pdf_first_page(minimal_pdf()).unwrap();
+        assert!(image.resolution()[0] > 0 && image.resolution()[1] > 0);
+        assert_eq!(meta.width, 200);
+        assert_eq!(meta.height, 100);
+        assert_eq!(meta.note.as_deref(), Some("PDF · page 1 / 1"));
+    }
+
+    #[test]
+    fn video_ffprobe_output_lists_container_streams_and_tags() {
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{
+                "format": {
+                    "format_name": "matroska,webm",
+                    "format_long_name": "Matroska / WebM",
+                    "duration": "61.5",
+                    "bit_rate": "1500000",
+                    "tags": {"title": "Demo"}
+                },
+                "streams": [
+                    {
+                        "codec_type": "video",
+                        "codec_name": "h264",
+                        "codec_long_name": "H.264 / AVC",
+                        "profile": "High",
+                        "width": 1920,
+                        "height": 1080,
+                        "avg_frame_rate": "30000/1001",
+                        "pix_fmt": "yuv420p",
+                        "bit_rate": "1200000",
+                        "tags": {"language": "eng"}
+                    },
+                    {
+                        "codec_type": "audio",
+                        "codec_name": "aac",
+                        "sample_rate": "48000",
+                        "channels": 2,
+                        "channel_layout": "stereo",
+                        "bit_rate": "192000"
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let text = format_ffprobe_json(&json, 1234);
+        assert!(text.contains("Video file (1234 bytes)"), "{text}");
+        assert!(
+            text.contains("Container: matroska,webm (Matroska / WebM)"),
+            "{text}"
+        );
+        assert!(text.contains("Duration: 1:02"), "{text}");
+        assert!(text.contains("Overall bitrate: 1500 kbps"), "{text}");
+        assert!(text.contains("Tag title: Demo"), "{text}");
+        assert!(text.contains("Video #1"), "{text}");
+        assert!(text.contains("Codec: h264 (H.264 / AVC)"), "{text}");
+        assert!(text.contains("Size: 1920×1080"), "{text}");
+        assert!(text.contains("Frame rate: 29.970 fps"), "{text}");
+        assert!(text.contains("Tag language: eng"), "{text}");
+        assert!(text.contains("Audio #1"), "{text}");
+        assert!(text.contains("Sample rate: 48000 Hz"), "{text}");
+        assert!(text.contains("Channels: 2 (stereo)"), "{text}");
+    }
+
+    #[test]
+    fn video_extensions_are_recognised() {
+        for name in ["clip.mp4", "clip.mkv", "clip.webm", "clip.avi", "clip.mov"] {
+            assert!(is_video_path(Path::new(name)), "{name}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ts = dir.path().join("packet.ts");
+        let mut bytes = vec![0u8; 400];
+        for offset in [0usize, 188, 376] {
+            bytes[offset] = 0x47;
+        }
+        std::fs::write(&ts, &bytes).unwrap();
+        assert!(is_video_path(&ts));
+        let source = dir.path().join("source.ts");
+        std::fs::write(&source, "const x: number = 1;\n").unwrap();
+        assert!(!is_video_path(&source));
+        assert!(is_pdf_path(Path::new("doc.pdf")));
+        assert!(!is_audio_path(Path::new("clip.mp4")));
     }
 }

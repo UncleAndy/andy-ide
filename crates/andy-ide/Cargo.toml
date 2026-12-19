@@ -50,6 +50,11 @@ exif = { package = "kamadak-exif", version = "0.6" }
 infer = "0.22"
 # Audio headers and tags for the Files preview.
 lofty = "0.22"
+# Pure-Rust PDF rasterizer for the Files preview.
+hayro = "0.10"
+# Fallback container parsers when ffprobe is not installed.
+mp4 = "0.14"
+matroska = "0.30"
 # The cache's own work: base64 decode + the content key are the worker side's, not the tests'.
 base64 = "0.23"
 sha2 = "0.10"
