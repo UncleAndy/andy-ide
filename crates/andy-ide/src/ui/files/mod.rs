@@ -250,26 +250,6 @@ impl Files {
                     self.panes[active].set_show_hidden(show_hidden);
                     self.settings_changed = true;
                 }
-                if ui.button("Refresh").clicked() {
-                    self.panes[active].refresh();
-                    self.settings_changed = true;
-                }
-                ui.separator();
-                if ui.button("Copy").clicked() {
-                    self.begin_copy();
-                }
-                if ui.button("Move").clicked() {
-                    self.begin_move();
-                }
-                if ui.button("New folder").clicked() {
-                    self.begin_mkdir();
-                }
-                if ui.button("Rename").clicked() {
-                    self.begin_rename();
-                }
-                if ui.button("Delete").clicked() {
-                    self.begin_delete();
-                }
                 if !self.status.is_empty() {
                     ui.separator();
                     ui.weak(&self.status);
@@ -278,21 +258,41 @@ impl Files {
         });
         ui.add_space(6.0);
 
+        let bar_height = ui.spacing().interact_size.y.max(
+            ui.text_style_height(&egui::TextStyle::Body) + 2.0 * ui.spacing().button_padding.y,
+        );
+        let body_height =
+            (ui.available_height() - bar_height - ui.spacing().item_spacing.y).max(0.0);
         let colors = theme::pane_colors(ui);
         let active = self.active;
         let mut outputs = Vec::with_capacity(2);
-        ui.columns(2, |columns| {
-            for (index, (column, pane)) in columns.iter_mut().zip(self.panes.iter_mut()).enumerate()
-            {
-                let output = pane.show(
-                    column,
-                    if index == 0 { "left" } else { "right" },
-                    index == active,
-                    &colors,
-                );
-                outputs.push((index, output));
-            }
-        });
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), body_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                // Both panes use the same narrow scrollbar, regardless of the
+                // window's default (which is wider and can make one pane look
+                // different when the other has no overflow yet).
+                let scroll = &mut ui.spacing_mut().scroll;
+                scroll.floating = false;
+                scroll.bar_width = 4.0;
+                scroll.bar_inner_margin = 1.0;
+                scroll.bar_outer_margin = 0.0;
+                ui.columns(2, |columns| {
+                    for (index, (column, pane)) in
+                        columns.iter_mut().zip(self.panes.iter_mut()).enumerate()
+                    {
+                        let output = pane.show(
+                            column,
+                            if index == 0 { "left" } else { "right" },
+                            index == active,
+                            &colors,
+                        );
+                        outputs.push((index, output));
+                    }
+                });
+            },
+        );
 
         for (index, output) in outputs {
             if output.clicked {
@@ -308,8 +308,38 @@ impl Files {
                 }
             }
         }
+        self.function_bar(ui);
         self.show_dialogs(ui);
         action
+    }
+
+    /// The function-key bar of an orthodox two-pane manager: at the bottom,
+    /// where the eye lands after reading the panes. Shift changes F6 from Move
+    /// to Rename, exactly as the button says while Shift is held.
+    fn function_bar(&mut self, ui: &mut Ui) {
+        let shift = ui.input(|input| input.modifiers.shift);
+        ui.horizontal(|ui| {
+            if ui.button("F2 Refresh").clicked() {
+                self.active_pane().refresh();
+                self.settings_changed = true;
+            }
+            if ui.button("F5 Copy").clicked() {
+                self.begin_copy();
+            }
+            if shift {
+                if ui.button("Shift+F6 Rename").clicked() {
+                    self.begin_rename();
+                }
+            } else if ui.button("F6 Move").clicked() {
+                self.begin_move();
+            }
+            if ui.button("F7 New folder").clicked() {
+                self.begin_mkdir();
+            }
+            if ui.button("F8 Delete").clicked() {
+                self.begin_delete();
+            }
+        });
     }
 
     /// Reads the keys that belong to the pane, and only those. The panel is
@@ -324,6 +354,11 @@ impl Files {
         let mut action = None;
         let mut next_pane = false;
         let mut refresh = false;
+        let mut copy = false;
+        let mut move_key = false;
+        let mut rename_key = false;
+        let mut mkdir_key = false;
+        let mut delete_key = false;
         let mut go_up = false;
         let mut back = false;
         let mut mark_all = false;
@@ -337,6 +372,24 @@ impl Files {
         let mut close_filter = false;
 
         ui.input_mut(|input| {
+            if input.consume_key(Modifiers::SHIFT, Key::F6) {
+                rename_key = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::F2) {
+                refresh = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::F5) {
+                copy = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::F6) {
+                move_key = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::F7) {
+                mkdir_key = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::F8) {
+                delete_key = true;
+            }
             if input.consume_key(Modifiers::NONE, Key::Tab) {
                 next_pane = true;
             }
@@ -392,6 +445,21 @@ impl Files {
         if refresh {
             self.active_pane().refresh();
             self.settings_changed = true;
+        }
+        if copy {
+            self.begin_copy();
+        }
+        if move_key {
+            self.begin_move();
+        }
+        if rename_key {
+            self.begin_rename();
+        }
+        if mkdir_key {
+            self.begin_mkdir();
+        }
+        if delete_key {
+            self.begin_delete();
         }
         if go_up {
             self.active_pane().go_up();

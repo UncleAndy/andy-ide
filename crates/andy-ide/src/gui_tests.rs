@@ -15643,18 +15643,61 @@ mod the_files_panel_controls {
     use super::*;
 
     #[test]
-    fn the_top_band_has_the_file_buttons() {
+    fn the_bottom_bar_has_the_file_buttons() {
         let mut gui = Gui::new(&[("a.txt", "one\n")], None);
         {
             let app = gui.app_mut();
             crate::app::show_panel(&mut app.dock, &mut app.state, Tab::Files);
         }
         gui.settle();
-        for label in ["Refresh", "Copy", "Move", "New folder", "Rename", "Delete"] {
+        for label in [
+            "F2 Refresh",
+            "F5 Copy",
+            "F6 Move",
+            "F7 New folder",
+            "F8 Delete",
+        ] {
             assert!(
                 gui.harness.query_by_label(label).is_some(),
-                "the Files top band has no {label} button"
+                "the Files bottom bar has no {label} button"
             );
         }
+        gui.harness
+            .event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        gui.settle();
+        assert!(
+            gui.harness.query_by_label("Shift+F6 Rename").is_some(),
+            "holding Shift did not turn F6 into Rename"
+        );
+        gui.harness
+            .event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        gui.settle();
+    }
+}
+
+mod the_files_scrollbar {
+    use super::*;
+
+    #[test]
+    fn both_files_panes_use_the_same_narrow_scrollbar() {
+        let names: Vec<String> = (0..80).map(|i| format!("file_{i:02}.txt")).collect();
+        let pairs: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "x")).collect();
+        let mut gui = Gui::new(&pairs, None);
+        {
+            let app = gui.app_mut();
+            crate::app::show_panel(&mut app.dock, &mut app.state, Tab::Files);
+        }
+        gui.settle();
+        let bars: Vec<egui::Rect> = gui
+            .harness
+            .query_all_by_role(egui::accesskit::Role::ScrollBar)
+            .map(|node| node.rect())
+            .filter(|rect| rect.height() > rect.width() && rect.width() <= 6.0)
+            .collect();
+        assert_eq!(bars.len(), 2, "the two pane scrollbars: {bars:?}");
+        assert!(
+            (bars[0].width() - bars[1].width()).abs() < 0.01,
+            "the pane scrollbars differ: {bars:?}"
+        );
     }
 }
