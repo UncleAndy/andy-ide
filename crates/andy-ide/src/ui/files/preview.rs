@@ -14,6 +14,9 @@ use egui::{
     TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::tag::ItemValue;
+
 use super::pane::pretty_path;
 use super::theme::PaneColors;
 
@@ -319,6 +322,31 @@ fn fast_worker(
             });
             continue;
         }
+        if is_audio_path(path) {
+            let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            let text = audio_preview(path, size);
+            let _ = res_tx.send(Response::Text { id, text });
+            continue;
+        }
+        if ide_files::is_archive(path) {
+            let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            let kind = ide_files::kind(path);
+            let type_line = kind.map(|kind| kind.description()).unwrap_or("archive");
+            let text = match ide_files::list_archive_within(path, Duration::from_secs(3)) {
+                Ok(entries) => format!(
+                    "Archive file ({size} bytes)\nType: {type_line}\n\n{}",
+                    ide_files::format_listing(&entries)
+                ),
+                Err(ide_files::ArchiveError::TimedOut) => format!(
+                    "Archive file ({size} bytes)\nType: {type_line}\n\nListing is not available within 3 seconds."
+                ),
+                Err(error) => format!(
+                    "Archive file ({size} bytes)\nType: {type_line}\n\nListing failed: {error}"
+                ),
+            };
+            let _ = res_tx.send(Response::Text { id, text });
+            continue;
+        }
         if is_image_path(path) {
             let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
             if size > MAX_IMAGE_BYTES {
@@ -431,6 +459,126 @@ fn full_worker(full_rx: Receiver<(u64, Vec<u8>)>, res_tx: Sender<Response>) {
                 message: "Unsupported or damaged image".to_owned(),
             });
         }
+    }
+}
+
+fn is_audio_path(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(
+        extension.as_deref(),
+        Some(
+            "mp3"
+                | "mp2"
+                | "flac"
+                | "ogg"
+                | "oga"
+                | "opus"
+                | "spx"
+                | "aac"
+                | "m4a"
+                | "m4b"
+                | "m4p"
+                | "mp4"
+                | "wav"
+                | "wave"
+                | "aif"
+                | "aiff"
+                | "aifc"
+                | "ape"
+                | "mpc"
+                | "mp+"
+                | "wv"
+                | "wavpack"
+        )
+    )
+}
+
+fn audio_preview(path: &Path, size: u64) -> String {
+    let file = match lofty::read_from_path(path) {
+        Ok(file) => file,
+        Err(error) => {
+            return format!("Audio file ({size} bytes)\nCould not read audio metadata: {error}");
+        }
+    };
+    let mut out = format!(
+        "Audio file ({size} bytes)\nFormat: {}\n",
+        audio_format(file.file_type())
+    );
+    let properties = file.properties();
+    out.push_str(&format!(
+        "Duration: {}\n",
+        format_duration(properties.duration().as_secs())
+    ));
+    if let Some(rate) = properties.sample_rate() {
+        out.push_str(&format!("Sample rate: {rate} Hz\n"));
+    }
+    if let Some(depth) = properties.bit_depth() {
+        out.push_str(&format!("Bit depth: {depth} bit\n"));
+    }
+    if let Some(channels) = properties.channels() {
+        out.push_str(&format!("Channels: {channels}\n"));
+    }
+    if let Some(bitrate) = properties.audio_bitrate() {
+        out.push_str(&format!("Audio bitrate: {bitrate} kbps\n"));
+    }
+    if let Some(bitrate) = properties.overall_bitrate() {
+        out.push_str(&format!("Overall bitrate: {bitrate} kbps\n"));
+    }
+    let mut tag_count = 0;
+    for tag in file.tags() {
+        tag_count += 1;
+        out.push_str(&format!("\n[{:?}]\n", tag.tag_type()));
+        for item in tag.items() {
+            let key = item
+                .key()
+                .map_key(tag.tag_type(), true)
+                .unwrap_or("unknown");
+            let value = match item.value() {
+                ItemValue::Text(value) | ItemValue::Locator(value) => value.clone(),
+                ItemValue::Binary(bytes) => format!("<{} bytes>", bytes.len()),
+            };
+            out.push_str(&format!("{key}: {value}\n"));
+        }
+        if tag.picture_count() > 0 {
+            out.push_str(&format!("Picture: {} embedded\n", tag.picture_count()));
+        }
+    }
+    if tag_count == 0 {
+        out.push_str("\nNo tags\n");
+    }
+    out
+}
+
+fn audio_format(file_type: FileType) -> String {
+    match file_type {
+        FileType::Aac => "AAC".to_owned(),
+        FileType::Aiff => "AIFF".to_owned(),
+        FileType::Ape => "Monkey's Audio (APE)".to_owned(),
+        FileType::Flac => "FLAC".to_owned(),
+        FileType::Mpeg => "MP3 / MPEG audio".to_owned(),
+        FileType::Mp4 => "MP4 / M4A".to_owned(),
+        FileType::Mpc => "Musepack".to_owned(),
+        FileType::Opus => "Opus".to_owned(),
+        FileType::Vorbis => "Ogg Vorbis".to_owned(),
+        FileType::Speex => "Speex".to_owned(),
+        FileType::Wav => "WAV".to_owned(),
+        FileType::WavPack => "WavPack".to_owned(),
+        FileType::Custom(name) => name.to_owned(),
+        _ => "Audio".to_owned(),
+    }
+}
+
+fn format_duration(seconds: u64) -> String {
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let seconds = seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
     }
 }
 
@@ -833,5 +981,71 @@ mod tests {
             }
             _ => panic!("the image metadata did not arrive"),
         }
+    }
+
+    #[test]
+    fn audio_files_report_header_parameters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.wav");
+        let sample_rate = 8000u32;
+        let channels = 1u16;
+        let bits = 16u16;
+        let data = vec![0u8; 1600];
+        let data_size = data.len() as u32;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_size).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(
+            &(sample_rate * u32::from(channels) * u32::from(bits) / 8).to_le_bytes(),
+        );
+        bytes.extend_from_slice(&(channels * bits / 8).to_le_bytes());
+        bytes.extend_from_slice(&bits.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_size.to_le_bytes());
+        bytes.extend_from_slice(&data);
+        std::fs::write(&path, &bytes).unwrap();
+
+        let text = audio_preview(&path, bytes.len() as u64);
+        assert!(text.contains("Format: WAV"), "{text}");
+        assert!(text.contains("Sample rate: 8000 Hz"), "{text}");
+        assert!(text.contains("Bit depth: 16 bit"), "{text}");
+        assert!(text.contains("Channels: 1"), "{text}");
+        assert!(text.contains("No tags"), "{text}");
+    }
+
+    #[test]
+    fn archive_files_list_their_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pack.zip");
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("folder/hello.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, b"hello").unwrap();
+            zip.finish().unwrap();
+        }
+        let mut preview = PreviewPane::new(1, path);
+        let ctx = Context::default();
+        let startup = std::time::Instant::now();
+        for _ in 0..400 {
+            preview.poll(&ctx);
+            if let Content::Text(text) = &preview.content
+                && text.contains("hello.txt")
+            {
+                assert!(text.contains("Zip archive data"), "{text}");
+                assert!(text.contains("folder/hello.txt"), "{text}");
+                assert!(startup.elapsed() < Duration::from_secs(3));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the archive preview did not arrive");
     }
 }

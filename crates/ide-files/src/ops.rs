@@ -38,6 +38,7 @@ pub enum OpKind {
     Move,
     Delete,
     MkDir,
+    Extract,
 }
 
 /// What to do when a destination file already exists.
@@ -178,6 +179,17 @@ pub fn spawn_move_with(sources: Vec<PathBuf>, target: PathBuf, policy: ConflictP
 pub fn spawn_delete(sources: Vec<PathBuf>) -> OpHandle {
     spawn_op(OpKind::Delete, move |cancel, emit| {
         run_delete(&sources, cancel, emit);
+    })
+}
+
+pub fn spawn_extract_with(
+    archive: PathBuf,
+    entries: Vec<String>,
+    target: PathBuf,
+    policy: ConflictPolicy,
+) -> OpHandle {
+    spawn_op(OpKind::Extract, move |cancel, emit| {
+        run_extract_archive(&archive, &entries, &target, policy, cancel, emit);
     })
 }
 
@@ -322,6 +334,157 @@ impl<'a> Ctx<'a> {
         });
         self.summary
     }
+}
+
+fn clean_archive_name(name: &str) -> String {
+    let replaced = name.replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in replaced.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn archive_selection_entries(
+    all: &[crate::archive::ArchiveEntry],
+    selected: &[String],
+) -> Vec<crate::archive::ArchiveEntry> {
+    let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for wanted in selected {
+        let wanted = clean_archive_name(wanted);
+        if wanted.is_empty() {
+            continue;
+        }
+        let prefix = format!("{wanted}/");
+        for entry in all {
+            if (entry.inner == wanted || entry.inner.starts_with(&prefix))
+                && seen.insert(entry.inner.clone())
+            {
+                result.push(entry.clone());
+            }
+        }
+    }
+    result
+}
+
+fn safe_archive_destination(target: &Path, inner: &str) -> Option<PathBuf> {
+    let mut path = target.to_path_buf();
+    for part in inner.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains('\\') {
+            return None;
+        }
+        path.push(part);
+    }
+    Some(path)
+}
+
+pub fn run_extract_archive(
+    archive_path: &Path,
+    entries: &[String],
+    target: &Path,
+    policy: ConflictPolicy,
+    cancel: &AtomicBool,
+    emit: &dyn Fn(OpMessage),
+) -> OpSummary {
+    let mut ctx = Ctx::new(emit, cancel, policy);
+    let all = match crate::archive::list_archive(archive_path) {
+        Ok(all) => all,
+        Err(error) => {
+            ctx.error(archive_path, error.to_string());
+            return ctx.finish();
+        }
+    };
+    let selected = archive_selection_entries(&all, entries);
+    ctx.progress.total_items = selected.len();
+    ctx.progress.total_bytes = selected
+        .iter()
+        .filter(|entry| !entry.is_dir)
+        .map(|entry| entry.size.unwrap_or(0))
+        .sum();
+    ctx.report(true);
+    for entry in selected {
+        if ctx.cancelled() {
+            break;
+        }
+        let Some(dst) = safe_archive_destination(target, &entry.inner) else {
+            ctx.item_failed(Path::new(&entry.inner), "unsafe archive path");
+            continue;
+        };
+        if entry.is_dir {
+            if let Err(error) = fs::create_dir_all(&dst) {
+                ctx.item_failed(&dst, error.to_string());
+            } else {
+                ctx.item_ok();
+            }
+            continue;
+        }
+        if let Some(parent) = dst.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            ctx.item_failed(&dst, error.to_string());
+            continue;
+        }
+        if fs::symlink_metadata(&dst).is_ok() {
+            if fs::symlink_metadata(&dst)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+            {
+                ctx.item_failed(&dst, "cannot overwrite a directory with a file");
+                continue;
+            }
+            match ctx.resolve_conflict(Path::new(&entry.inner), &dst) {
+                Resolution::Overwrite => {}
+                Resolution::Skip => {
+                    ctx.item_skipped();
+                    continue;
+                }
+                Resolution::Cancel => break,
+            }
+        }
+        ctx.set_current(Path::new(&entry.inner));
+        let tmp = temp_path_for(&dst);
+        let mut out = match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(out) => out,
+            Err(error) => {
+                ctx.item_failed(&dst, error.to_string());
+                continue;
+            }
+        };
+        let result = crate::archive::read_entry(archive_path, &entry.inner, &mut out);
+        match result {
+            Ok(bytes) => {
+                if let Err(error) = out.flush() {
+                    let _ = fs::remove_file(&tmp);
+                    ctx.item_failed(&dst, error.to_string());
+                    continue;
+                }
+                drop(out);
+                if let Err(error) = fs::rename(&tmp, &dst) {
+                    let _ = fs::remove_file(&tmp);
+                    ctx.item_failed(&dst, error.to_string());
+                    continue;
+                }
+                ctx.progress.done_bytes += bytes;
+                ctx.item_ok();
+            }
+            Err(error) => {
+                drop(out);
+                let _ = fs::remove_file(&tmp);
+                ctx.item_failed(&dst, error.to_string());
+            }
+        }
+    }
+    ctx.finish()
 }
 
 // ---------------------------------------------------------------------------

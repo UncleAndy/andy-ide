@@ -66,12 +66,19 @@ impl TransferKind {
     }
 }
 
+#[derive(Clone, Debug)]
+struct ArchiveTransfer {
+    archive: PathBuf,
+    entries: Vec<String>,
+}
+
 enum FilesDialog {
     Transfer {
         kind: TransferKind,
         sources: Vec<PathBuf>,
         target: String,
         focus: bool,
+        archive: Option<ArchiveTransfer>,
     },
     MkDir {
         name: String,
@@ -273,14 +280,18 @@ impl Files {
             self.status = "preview closed".to_owned();
             return;
         }
-        let Some(path) = self.panes[self.active]
+        let Some(entry) = self.panes[self.active]
             .cursor_entry()
             .filter(|entry| !entry.is_parent)
-            .map(|entry| entry.path.clone())
         else {
             self.status = "nothing to preview".to_owned();
             return;
         };
+        if entry.archive_inner.is_some() {
+            self.status = "preview is not available inside archives".to_owned();
+            return;
+        }
+        let path = entry.path.clone();
         let pane = 1 - self.active;
         self.status = format!(
             "preview: {}",
@@ -297,7 +308,7 @@ impl Files {
         };
         let target = self.panes[self.active]
             .cursor_entry()
-            .filter(|entry| !entry.is_parent)
+            .filter(|entry| !entry.is_parent && entry.archive_inner.is_none())
             .map(|entry| entry.path.clone());
         if preview.path() != target.as_deref() {
             match target {
@@ -375,7 +386,7 @@ impl Files {
         crate::ui::top_band(ui, header_height, |ui| {
             ui.horizontal_centered(|ui| {
                 let active = self.active;
-                ui.label(egui::RichText::new(short_path(&self.panes[active].path)).strong());
+                ui.label(egui::RichText::new(self.panes[active].display_path()).strong());
                 let mut show_hidden = self.panes[active].show_hidden;
                 if ui.checkbox(&mut show_hidden, "hidden").changed() {
                     self.panes[active].set_show_hidden(show_hidden);
@@ -644,7 +655,7 @@ impl Files {
         }
         if terminal_key {
             action = Some(FilesAction::OpenTerminal(
-                self.panes[self.active].path.clone(),
+                self.panes[self.active].effective_dir(),
             ));
         }
         if copy {
@@ -734,6 +745,35 @@ impl Files {
     }
 
     fn begin_transfer(&mut self, kind: TransferKind) {
+        if let Some(location) = self.panes[self.active].archive.clone() {
+            if kind != TransferKind::Copy {
+                self.status = "move is not supported inside archives".to_owned();
+                return;
+            }
+            let entries = self.panes[self.active].archive_selection();
+            if entries.is_empty() {
+                self.status = "Nothing selected".to_owned();
+                return;
+            }
+            let other = 1 - self.active;
+            if self.panes[other].archive.is_some() {
+                self.status = "choose a directory in the other pane".to_owned();
+                return;
+            }
+            let target = self.panes[other].path.clone();
+            let sources = entries.iter().map(PathBuf::from).collect();
+            self.dialog = Some(FilesDialog::Transfer {
+                kind,
+                sources,
+                target: target.display().to_string(),
+                focus: true,
+                archive: Some(ArchiveTransfer {
+                    archive: location.archive,
+                    entries,
+                }),
+            });
+            return;
+        }
         let sources = self.panes[self.active].selection();
         if sources.is_empty() {
             self.status = "Nothing selected".to_owned();
@@ -745,7 +785,25 @@ impl Files {
             sources,
             target: target.display().to_string(),
             focus: true,
+            archive: None,
         });
+    }
+
+    fn start_archive_transfer(
+        &mut self,
+        archive: PathBuf,
+        entries: Vec<String>,
+        target: String,
+    ) -> bool {
+        let target = target.trim();
+        if target.is_empty() {
+            self.status = "the target is empty".to_owned();
+            return false;
+        }
+        let target = expand_tilde(target);
+        let handle = ops::spawn_extract_with(archive, entries, target, ConflictPolicy::Ask);
+        self.start_op(handle, "Extracting");
+        true
     }
 
     /// Starts the copy/move the confirmation dialog asked for. Returns false
@@ -771,6 +829,10 @@ impl Files {
     }
 
     fn begin_delete(&mut self) {
+        if self.panes[self.active].archive.is_some() {
+            self.status = "delete is not supported inside archives".to_owned();
+            return;
+        }
         let paths = self.panes[self.active].selection();
         if paths.is_empty() {
             self.status = "Nothing selected".to_owned();
@@ -803,6 +865,10 @@ impl Files {
     }
 
     fn begin_mkdir(&mut self) {
+        if self.panes[self.active].archive.is_some() {
+            self.status = "new folders are not supported inside archives".to_owned();
+            return;
+        }
         self.dialog = Some(FilesDialog::MkDir {
             name: String::new(),
             focus: true,
@@ -810,6 +876,10 @@ impl Files {
     }
 
     fn begin_rename(&mut self) {
+        if self.panes[self.active].archive.is_some() {
+            self.status = "rename is not supported inside archives".to_owned();
+            return;
+        }
         let Some(entry) = self.panes[self.active].cursor_entry() else {
             self.status = "Nothing selected".to_owned();
             return;
@@ -1040,7 +1110,8 @@ impl Files {
         let mut create = None;
         let mut delete = None;
         let mut rename = None;
-        let mut transfer = None;
+        let mut transfer: Option<(TransferKind, Vec<PathBuf>, String, Option<ArchiveTransfer>)> =
+            None;
         let mut select = None;
         match dialog {
             FilesDialog::Transfer {
@@ -1048,6 +1119,7 @@ impl Files {
                 sources,
                 target,
                 focus,
+                archive,
             } => {
                 centered_window(kind.label(), panel_rect)
                     .default_width(480.0)
@@ -1071,14 +1143,16 @@ impl Files {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if ui.button(kind.label()).clicked() {
-                                transfer = Some((*kind, sources.clone(), target.clone()));
+                                transfer =
+                                    Some((*kind, sources.clone(), target.clone(), archive.clone()));
                             }
                             if ui.button("Cancel").clicked() {
                                 close = true;
                             }
                         });
                         if enter {
-                            transfer = Some((*kind, sources.clone(), target.clone()));
+                            transfer =
+                                Some((*kind, sources.clone(), target.clone(), archive.clone()));
                         }
                     });
             }
@@ -1204,8 +1278,12 @@ impl Files {
         }
         if let Some((mark, mask, files_only)) = select {
             self.do_select(mark, &mask, files_only);
-        } else if let Some((kind, sources, target)) = transfer {
-            self.start_transfer(kind, sources, target);
+        } else if let Some((kind, sources, target, archive)) = transfer {
+            if let Some(archive) = archive {
+                self.start_archive_transfer(archive.archive, archive.entries, target);
+            } else {
+                self.start_transfer(kind, sources, target);
+            }
         } else if let Some(name) = create {
             self.do_mkdir(&name);
         } else if let Some(paths) = delete {
@@ -1416,5 +1494,53 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(project.path().join("out/a.txt").is_file());
+    }
+
+    #[test]
+    fn copying_from_an_archive_extracts_into_the_other_pane() {
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("out")).unwrap();
+        let archive = project.path().join("pack.zip");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("folder/hello.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, b"hello").unwrap();
+            zip.finish().unwrap();
+        }
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        files.panes[0].select_name("pack.zip");
+        assert!(files.enter(0).is_none());
+        assert!(files.panes[0].archive.is_some());
+        assert!(files.panes[0].select_name("folder"));
+        assert!(files.enter(0).is_none());
+        assert!(files.panes[0].select_name("hello.txt"));
+        files.panes[1]
+            .navigate(&project.path().join("out"), None)
+            .unwrap();
+        files.begin_copy();
+        let Some(FilesDialog::Transfer {
+            archive: Some(archive),
+            target,
+            ..
+        }) = files.dialog.take()
+        else {
+            panic!("archive Copy did not ask for confirmation");
+        };
+        assert!(files.start_archive_transfer(archive.archive, archive.entries, target));
+        for _ in 0..200 {
+            files.poll();
+            if files.op.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(project.path().join("out/folder/hello.txt").is_file());
+        assert_eq!(
+            fs::read_to_string(project.path().join("out/folder/hello.txt")).unwrap(),
+            "hello"
+        );
     }
 }

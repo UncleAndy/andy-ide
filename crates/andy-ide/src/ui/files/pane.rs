@@ -35,6 +35,13 @@ pub struct PaneOutput {
     pub settings_changed: bool,
 }
 
+/// An archive that the pane is currently looking inside.
+#[derive(Clone, Debug)]
+pub struct ArchiveLocation {
+    pub archive: PathBuf,
+    pub inner: String,
+}
+
 /// Result of pressing Enter on the cursor row.
 #[derive(Debug, PartialEq, Eq)]
 pub enum EnterResult {
@@ -63,6 +70,9 @@ pub struct Pane {
     pub show_hidden: bool,
     /// Last listing error, shown in the footer.
     pub error: Option<String>,
+    /// Set while the pane shows the contents of an archive instead of a directory.
+    pub archive: Option<ArchiveLocation>,
+    archive_history: Vec<String>,
     history: Vec<PathBuf>,
     scroll_to_cursor: bool,
     scroll_offset: f32,
@@ -91,6 +101,8 @@ impl Pane {
             sort_desc,
             show_hidden,
             error: None,
+            archive: None,
+            archive_history: Vec::new(),
             history: Vec::new(),
             scroll_to_cursor: true,
             scroll_offset: 0.0,
@@ -125,6 +137,8 @@ impl Pane {
                 let same_dir = dir == self.path;
                 self.path = dir.to_path_buf();
                 self.error = None;
+                self.archive = None;
+                self.archive_history.clear();
                 if !same_dir {
                     self.filter = None;
                     self.marked.clear();
@@ -150,6 +164,166 @@ impl Pane {
         }
     }
 
+    pub fn display_path(&self) -> String {
+        if let Some(archive) = &self.archive {
+            let archive_path = pretty_path(&archive.archive);
+            if archive.inner.is_empty() {
+                return archive_path;
+            }
+            return format!("{archive_path}/{}", archive.inner);
+        }
+        pretty_path(&self.path)
+    }
+
+    /// The directory a terminal should start in when opened from this pane.
+    pub fn effective_dir(&self) -> PathBuf {
+        if let Some(archive) = &self.archive {
+            return archive
+                .archive
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.path.clone());
+        }
+        self.path.clone()
+    }
+
+    /// Selected archive members (or the cursor member) for extraction.
+    pub fn archive_selection(&self) -> Vec<String> {
+        if self.archive.is_none() {
+            return Vec::new();
+        }
+        let marked: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_parent && self.marked.contains(&entry.path))
+            .filter_map(|entry| entry.archive_inner.clone())
+            .collect();
+        if !marked.is_empty() {
+            return marked;
+        }
+        self.cursor_entry()
+            .filter(|entry| !entry.is_parent)
+            .and_then(|entry| entry.archive_inner.clone())
+            .into_iter()
+            .collect()
+    }
+
+    fn archive_load(
+        &mut self,
+        archive_path: PathBuf,
+        inner: String,
+        select: Option<&str>,
+    ) -> Result<(), String> {
+        let all = ide_files::list_archive(&archive_path).map_err(|error| error.to_string())?;
+        let children = ide_files::entries_in_dir(&all, &inner);
+        let mut list = Vec::with_capacity(children.len() + 1);
+        list.push(Entry {
+            name: "..".to_owned(),
+            path: archive_path.join("::").join(if inner.is_empty() {
+                ".."
+            } else {
+                inner.as_str()
+            }),
+            is_dir: true,
+            is_symlink: false,
+            is_parent: true,
+            size: None,
+            modified: None,
+            hidden: false,
+            readonly: false,
+            executable: false,
+            archive_inner: None,
+        });
+        for child in children {
+            let path = archive_path.join("::").join(&child.inner);
+            list.push(Entry {
+                name: child.name.clone(),
+                path,
+                is_dir: child.is_dir,
+                is_symlink: false,
+                is_parent: false,
+                size: child.size,
+                modified: child.modified,
+                hidden: child.name.starts_with('.'),
+                readonly: false,
+                executable: false,
+                archive_inner: Some(child.inner),
+            });
+        }
+        ide_files::sort_entries(&mut list, self.sort, self.sort_desc);
+        self.archive = Some(ArchiveLocation {
+            archive: archive_path,
+            inner,
+        });
+        self.all_entries = list;
+        self.entries = self.visible_entries();
+        self.filter = None;
+        self.marked.clear();
+        self.mark_history.clear();
+        self.cursor = 0;
+        self.error = None;
+        self.scroll_to_cursor = true;
+        if let Some(name) = select {
+            self.select_name(name);
+        }
+        Ok(())
+    }
+
+    fn enter_archive(&mut self, path: &Path) -> Result<(), String> {
+        self.archive_history.clear();
+        self.archive_load(path.to_path_buf(), String::new(), None)
+    }
+
+    fn exit_archive(&mut self) -> bool {
+        let Some(location) = self.archive.take() else {
+            return false;
+        };
+        self.archive_history.clear();
+        self.marked.clear();
+        self.mark_history.clear();
+        self.filter = None;
+        self.cursor = 0;
+        let parent = location
+            .archive
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.path.clone());
+        let name = location
+            .archive
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        self.load(&parent, name.as_deref()).is_ok()
+    }
+
+    fn archive_go_up(&mut self) -> bool {
+        let Some(location) = self.archive.clone() else {
+            return false;
+        };
+        if location.inner.is_empty() {
+            return self.exit_archive();
+        }
+        let name = ide_files::inner_file_name(&location.inner);
+        let Some(parent) = ide_files::parent_inner(&location.inner) else {
+            return self.exit_archive();
+        };
+        self.archive_history.pop();
+        self.archive_load(location.archive, parent, Some(&name))
+            .is_ok()
+    }
+
+    fn archive_enter_dir(&mut self, inner: String) -> Result<(), String> {
+        let Some(location) = self.archive.clone() else {
+            return Err("not in an archive".to_owned());
+        };
+        if location.inner != inner {
+            self.archive_history.push(location.inner.clone());
+            if self.archive_history.len() > HISTORY_LIMIT {
+                self.archive_history.remove(0);
+            }
+        }
+        self.archive_load(location.archive, inner, None)
+    }
+
     pub fn navigate(&mut self, dir: &Path, select: Option<&str>) -> Result<(), String> {
         let old = self.path.clone();
         self.load(dir, select)?;
@@ -163,6 +337,16 @@ impl Pane {
     }
 
     pub fn back(&mut self) -> Result<(), String> {
+        if self.archive.is_some()
+            && let Some(location) = self.archive.clone()
+        {
+            if let Some(previous) = self.archive_history.pop() {
+                return self.archive_load(location.archive, previous, None);
+            }
+            if self.exit_archive() {
+                return Ok(());
+            }
+        }
         while let Some(previous) = self.history.pop() {
             let came_from = self.path.clone();
             if self.load(&previous, None).is_ok() {
@@ -181,6 +365,16 @@ impl Pane {
     pub fn refresh(&mut self) {
         let current = self.cursor_entry().map(|entry| entry.name.clone());
         let old_cursor = self.cursor;
+        if let Some(location) = self.archive.clone() {
+            if self
+                .archive_load(location.archive, location.inner, current.as_deref())
+                .is_err()
+            {
+                self.cursor = old_cursor;
+                self.clamp_cursor();
+            }
+            return;
+        }
         let path = self.path.clone();
         if self.load(&path, None).is_err() {
             let mut ancestor = path.parent().map(Path::to_path_buf);
@@ -262,7 +456,7 @@ impl Pane {
         self.set_cursor(self.entries.len().saturating_sub(1));
     }
 
-    /// Enter: open a directory or `..`, or report a file to open.
+    /// Enter: open a directory or `..`, enter an archive, or report a file to open.
     pub fn enter(&mut self) -> EnterResult {
         let Some(entry) = self.cursor_entry().cloned() else {
             return EnterResult::Nothing;
@@ -274,16 +468,41 @@ impl Pane {
                 EnterResult::Nothing
             };
         }
+        if self.archive.is_some() {
+            if entry.is_dir {
+                let inner = entry.archive_inner.clone().unwrap_or_default();
+                return match self.archive_enter_dir(inner) {
+                    Ok(()) => EnterResult::Navigated,
+                    Err(error) => {
+                        self.error = Some(error);
+                        EnterResult::Nothing
+                    }
+                };
+            }
+            return EnterResult::Nothing;
+        }
         if entry.is_dir {
             return match self.navigate(&entry.path, None) {
                 Ok(()) => EnterResult::Navigated,
                 Err(_) => EnterResult::Nothing,
             };
         }
+        if ide_files::is_archive(&entry.path) {
+            return match self.enter_archive(&entry.path) {
+                Ok(()) => EnterResult::Navigated,
+                Err(error) => {
+                    self.error = Some(error);
+                    EnterResult::Nothing
+                }
+            };
+        }
         EnterResult::OpenFile(entry.path)
     }
 
     pub fn go_up(&mut self) -> bool {
+        if self.archive.is_some() {
+            return self.archive_go_up();
+        }
         let Some(parent) = self.path.parent().map(Path::to_path_buf) else {
             return false;
         };
@@ -908,7 +1127,7 @@ impl Pane {
             status,
             color,
         );
-        let path = pretty_path(&self.path);
+        let path = self.display_path();
         let path = elided(
             ui,
             &path,
@@ -1149,6 +1368,36 @@ mod tests {
         let mut pane = pane(&gone);
         fs::remove_dir(&gone).unwrap();
         pane.refresh();
+        assert_eq!(pane.path, dir.path());
+    }
+
+    #[test]
+    fn an_archive_opens_as_directories_and_exits_to_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("pack.zip");
+        {
+            let file = std::fs::File::create(&archive).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("folder/hello.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, b"hello").unwrap();
+            zip.finish().unwrap();
+        }
+        let mut pane = pane(dir.path());
+        assert!(pane.select_name("pack.zip"));
+        assert_eq!(pane.enter(), EnterResult::Navigated);
+        assert!(pane.archive.is_some());
+        assert_eq!(
+            pane.display_path(),
+            format!("{}/pack.zip", dir.path().display())
+        );
+        assert!(pane.select_name("folder"));
+        assert_eq!(pane.enter(), EnterResult::Navigated);
+        assert!(pane.select_name("hello.txt"));
+        assert_eq!(pane.enter(), EnterResult::Nothing);
+        assert!(pane.go_up());
+        assert!(pane.go_up());
+        assert!(pane.archive.is_none());
         assert_eq!(pane.path, dir.path());
     }
 }

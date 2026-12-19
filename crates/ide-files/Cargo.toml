@@ -10,6 +10,17 @@ description = "File listing and operations for andy-ide"
 [dependencies]
 serde.workspace = true
 walkdir = "2"
+# Archive listing, preview and navigation. ZIP keeps all its usual codecs;
+# tar has its usual compressors; 7z and RAR cover the common remaining formats.
+zip = { version = "2.6", default-features = false, features = ["deflate", "bzip2", "lzma", "xz", "zstd", "aes-crypto"] }
+tar = "0.4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+bzip2 = "0.6"
+xz2 = "0.1"
+ruzstd = "0.9"
+sevenz-rust = "0.6"
+unrar = "0.5"
+ar = "0.9"
 
 [dev-dependencies]
 tempfile = "3"

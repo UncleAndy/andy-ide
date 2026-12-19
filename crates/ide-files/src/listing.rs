@@ -55,6 +55,8 @@ pub struct Entry {
     pub readonly: bool,
     /// Regular file with an exec bit (unix) or an executable extension (Windows).
     pub executable: bool,
+    /// The path inside an archive when the pane is showing archive contents.
+    pub archive_inner: Option<String>,
 }
 
 impl Entry {
@@ -97,6 +99,7 @@ impl Entry {
             hidden: false,
             readonly: false,
             executable: false,
+            archive_inner: None,
         }
     }
 
@@ -158,6 +161,7 @@ impl Entry {
             hidden,
             readonly,
             executable,
+            archive_inner: None,
         }
     }
 }
@@ -448,6 +452,7 @@ mod tests {
             hidden: name.starts_with('.'),
             readonly: false,
             executable: false,
+            archive_inner: None,
         }
     }
 

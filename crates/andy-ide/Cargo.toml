@@ -48,6 +48,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 exif = { package = "kamadak-exif", version = "0.6" }
 # Magic-number type sniffing for the binary preview, like the `file` utility.
 infer = "0.22"
+# Audio headers and tags for the Files preview.
+lofty = "0.22"
 # The cache's own work: base64 decode + the content key are the worker side's, not the tests'.
 base64 = "0.23"
 sha2 = "0.10"
@@ -57,3 +59,4 @@ tempfile = "3"
 
 [dev-dependencies]
 egui_kittest = "0.38.1"
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
