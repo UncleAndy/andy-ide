@@ -2166,9 +2166,6 @@ impl AppState {
 
     /// Loads the panes of the project in front, or starts them at its root.
     pub fn restore_files(&mut self) {
-        let Some(workspace) = self.workspace.as_ref() else {
-            return;
-        };
         let Some(root) = self
             .project
             .as_ref()
@@ -2176,7 +2173,10 @@ impl AppState {
         else {
             return;
         };
-        self.files.restore_from(workspace, &root);
+        match self.workspace.as_ref() {
+            Some(workspace) => self.files.restore_from(workspace, &root),
+            None => self.files.follow_root(&root),
+        }
     }
 
     /// Loads the project's saved terminal panes; the shells start when the panel is next shown.
