@@ -1,0 +1,811 @@
+//! The Files panel: two independent panes in one dock tab.
+//!
+//! The panel is a place in the window, not a document: its panes keep their
+//! directories, cursors and marks while it is behind another tab or put away.
+
+pub mod pane;
+pub mod theme;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use egui::Ui;
+use ide_core::{HEADER_HEIGHT_MAX, HEADER_HEIGHT_MIN, Workspace};
+use ide_files::ops::{self, ConflictChoice, ConflictPolicy, OpHandle, OpMessage, Progress};
+use ide_files::{Columns, SortMode};
+
+use crate::state::{Action, AppState};
+use pane::{EnterResult, Pane};
+
+/// What a frame of the panel asks the window to do after drawing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilesAction {
+    OpenFile(PathBuf),
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SavedPane {
+    pub path: PathBuf,
+    pub sort: SortMode,
+    pub desc: bool,
+    pub columns: Columns,
+    pub show_hidden: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SavedFiles {
+    pub active: usize,
+    pub panes: [SavedPane; 2],
+}
+
+enum FilesDialog {
+    MkDir { name: String, focus: bool },
+    Delete { paths: Vec<PathBuf> },
+}
+
+struct RunningOp {
+    handle: OpHandle,
+    title: String,
+    progress: Progress,
+    errors: Vec<String>,
+}
+
+struct RunningConflict {
+    src: PathBuf,
+    dst: PathBuf,
+    reply: Sender<ConflictChoice>,
+}
+
+pub struct Files {
+    pub panes: [Pane; 2],
+    pub active: usize,
+    pub status: String,
+    /// Set when a pane's path, sort, columns or hidden switch changed.
+    pub settings_changed: bool,
+    op: Option<RunningOp>,
+    conflict: Option<RunningConflict>,
+    dialog: Option<FilesDialog>,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Files {
+    pub fn new() -> Files {
+        let root = ide_core::launch::home()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        Self::with_root(&root)
+    }
+
+    fn with_root(root: &Path) -> Files {
+        Files {
+            panes: [
+                Pane::new(
+                    root.to_path_buf(),
+                    Columns::default(),
+                    SortMode::Type,
+                    false,
+                    false,
+                ),
+                Pane::new(
+                    root.to_path_buf(),
+                    Columns::default(),
+                    SortMode::Type,
+                    false,
+                    false,
+                ),
+            ],
+            active: 0,
+            status: String::new(),
+            settings_changed: false,
+            op: None,
+            conflict: None,
+            dialog: None,
+        }
+    }
+
+    /// The state written to `.andy-ide/files.json`.
+    pub fn snapshot(&self) -> SavedFiles {
+        SavedFiles {
+            active: self.active,
+            panes: [
+                SavedPane {
+                    path: self.panes[0].path.clone(),
+                    sort: self.panes[0].sort,
+                    desc: self.panes[0].sort_desc,
+                    columns: self.panes[0].columns,
+                    show_hidden: self.panes[0].show_hidden,
+                },
+                SavedPane {
+                    path: self.panes[1].path.clone(),
+                    sort: self.panes[1].sort,
+                    desc: self.panes[1].sort_desc,
+                    columns: self.panes[1].columns,
+                    show_hidden: self.panes[1].show_hidden,
+                },
+            ],
+        }
+    }
+
+    /// Restores the panes of a project. A pane whose directory disappeared
+    /// starts at the project root; a saved active side outside the range is
+    /// clamped.
+    pub fn restore(&mut self, root: &Path, saved: SavedFiles) {
+        self.panes = [
+            Pane::new(
+                if saved.panes[0].path.is_dir() {
+                    saved.panes[0].path.clone()
+                } else {
+                    root.to_path_buf()
+                },
+                saved.panes[0].columns,
+                saved.panes[0].sort,
+                saved.panes[0].desc,
+                saved.panes[0].show_hidden,
+            ),
+            Pane::new(
+                if saved.panes[1].path.is_dir() {
+                    saved.panes[1].path.clone()
+                } else {
+                    root.to_path_buf()
+                },
+                saved.panes[1].columns,
+                saved.panes[1].sort,
+                saved.panes[1].desc,
+                saved.panes[1].show_hidden,
+            ),
+        ];
+        self.active = saved.active.min(1);
+        self.status.clear();
+        self.settings_changed = false;
+        self.op = None;
+        self.conflict = None;
+        self.dialog = None;
+    }
+
+    pub fn follow_root(&mut self, root: &Path) {
+        self.panes = [
+            Pane::new(
+                root.to_path_buf(),
+                self.panes[0].columns,
+                self.panes[0].sort,
+                self.panes[0].sort_desc,
+                self.panes[0].show_hidden,
+            ),
+            Pane::new(
+                root.to_path_buf(),
+                self.panes[1].columns,
+                self.panes[1].sort,
+                self.panes[1].sort_desc,
+                self.panes[1].show_hidden,
+            ),
+        ];
+        self.active = 0;
+        self.status.clear();
+        self.settings_changed = true;
+        self.op = None;
+        self.conflict = None;
+        self.dialog = None;
+    }
+
+    pub fn active_pane(&mut self) -> &mut Pane {
+        &mut self.panes[self.active]
+    }
+
+    pub fn activate(&mut self, index: usize) {
+        if index < self.panes.len() {
+            self.active = index;
+        }
+    }
+
+    /// Writes the panes to the project's workspace. The caller owns the
+    /// workspace handle, because a panel does not know whether a project is
+    /// open.
+    pub fn save(&self, workspace: &Workspace) -> Result<(), String> {
+        workspace
+            .write("files.json", &self.snapshot())
+            .map_err(|error| format!("cannot save files: {error}"))
+    }
+
+    /// Reads the panes of a project; a broken or absent record starts at
+    /// `root`.
+    pub fn restore_from(&mut self, workspace: &Workspace, root: &Path) {
+        match workspace.read::<SavedFiles>("files.json") {
+            Some(saved) => self.restore(root, saved),
+            None => self.follow_root(root),
+        }
+    }
+
+    /// Draws the panel. The caller applies the returned action after the frame,
+    /// because opening a file may need to bring the editor to the front.
+    pub fn show(&mut self, ui: &mut Ui, header_height: u8) -> Option<FilesAction> {
+        self.poll();
+        if self.op.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+
+        let header_height = f32::from(header_height.clamp(HEADER_HEIGHT_MIN, HEADER_HEIGHT_MAX));
+        let mut action = self.handle_keys(ui);
+        crate::ui::top_band(ui, header_height, |ui| {
+            ui.horizontal_centered(|ui| {
+                let active = self.active;
+                ui.label(egui::RichText::new(short_path(&self.panes[active].path)).strong());
+                let mut show_hidden = self.panes[active].show_hidden;
+                if ui.checkbox(&mut show_hidden, "hidden").changed() {
+                    self.panes[active].set_show_hidden(show_hidden);
+                    self.settings_changed = true;
+                }
+                if ui.button("Refresh").clicked() {
+                    self.panes[active].refresh();
+                    self.settings_changed = true;
+                }
+                ui.separator();
+                if ui.button("Copy").clicked() {
+                    self.begin_copy();
+                }
+                if ui.button("Move").clicked() {
+                    self.begin_move();
+                }
+                if ui.button("New folder").clicked() {
+                    self.begin_mkdir();
+                }
+                if ui.button("Delete").clicked() {
+                    self.begin_delete();
+                }
+                if !self.status.is_empty() {
+                    ui.separator();
+                    ui.weak(&self.status);
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        let colors = theme::pane_colors(ui);
+        let active = self.active;
+        let mut outputs = Vec::with_capacity(2);
+        ui.columns(2, |columns| {
+            for (index, (column, pane)) in columns.iter_mut().zip(self.panes.iter_mut()).enumerate()
+            {
+                let output = pane.show(
+                    column,
+                    if index == 0 { "left" } else { "right" },
+                    index == active,
+                    &colors,
+                );
+                outputs.push((index, output));
+            }
+        });
+
+        for (index, output) in outputs {
+            if output.clicked {
+                self.activate(index);
+            }
+            if output.settings_changed {
+                self.settings_changed = true;
+            }
+            if output.activate {
+                self.activate(index);
+                if let Some(next) = self.enter(index) {
+                    action = Some(next);
+                }
+            }
+        }
+        self.show_dialogs(ui);
+        action
+    }
+
+    /// Reads the keys that belong to the pane, and only those. The panel is
+    /// the front tab while it is drawn, so a plain arrow or Tab must not wait
+    /// for the editor's focus.
+    fn handle_keys(&mut self, ui: &mut Ui) -> Option<FilesAction> {
+        use egui::{Key, Modifiers};
+
+        if self.dialog.is_some() || self.conflict.is_some() || self.op.is_some() {
+            return None;
+        }
+        let mut action = None;
+        let mut next_pane = false;
+        let mut refresh = false;
+        let mut go_up = false;
+        let mut back = false;
+        let mut mark_all = false;
+        let mut unmark_all = false;
+        let mut mark = false;
+        let mut open = false;
+        let mut move_by = 0isize;
+        let mut page_by = 0isize;
+        let mut home = false;
+        let mut end = false;
+        let mut close_filter = false;
+
+        ui.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::Tab) {
+                next_pane = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                move_by += 1;
+            }
+            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                move_by -= 1;
+            }
+            if input.consume_key(Modifiers::NONE, Key::PageDown) {
+                page_by += 1;
+            }
+            if input.consume_key(Modifiers::NONE, Key::PageUp) {
+                page_by -= 1;
+            }
+            if input.consume_key(Modifiers::NONE, Key::Home) {
+                home = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::End) {
+                end = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::Enter) {
+                open = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::Backspace) {
+                go_up = true;
+            }
+            if input.consume_key(Modifiers::ALT, Key::ArrowLeft) {
+                back = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::Insert)
+                || input.consume_key(Modifiers::NONE, Key::Space)
+            {
+                mark = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::Escape) {
+                close_filter = true;
+            }
+            if input.consume_key(Modifiers::CTRL, Key::A) {
+                mark_all = true;
+            }
+            if input.consume_key(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::A) {
+                unmark_all = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::F5) {
+                refresh = true;
+            }
+        });
+
+        if next_pane {
+            self.active = (self.active + 1) % self.panes.len();
+        }
+        if refresh {
+            self.active_pane().refresh();
+            self.settings_changed = true;
+        }
+        if go_up {
+            self.active_pane().go_up();
+        }
+        if back {
+            let _ = self.active_pane().back();
+        }
+        if mark_all {
+            self.active_pane().mark_all();
+        }
+        if unmark_all {
+            self.active_pane().unmark_all();
+        }
+        if mark {
+            self.active_pane().toggle_mark();
+        }
+        if home {
+            self.active_pane().home();
+        }
+        if end {
+            self.active_pane().end();
+        }
+        if move_by != 0 {
+            self.active_pane().move_cursor(move_by);
+        }
+        if page_by != 0 {
+            self.active_pane().page(page_by > 0);
+        }
+        if close_filter {
+            self.active_pane().set_filter(None);
+        }
+        if open {
+            action = self.enter(self.active);
+        }
+        action
+    }
+
+    fn enter(&mut self, index: usize) -> Option<FilesAction> {
+        if index != self.active {
+            self.activate(index);
+        }
+        match self.active_pane().enter() {
+            EnterResult::OpenFile(path) => Some(FilesAction::OpenFile(path)),
+            EnterResult::Navigated | EnterResult::Nothing => None,
+        }
+    }
+
+    fn begin_copy(&mut self) {
+        let sources = self.panes[self.active].selection();
+        if sources.is_empty() {
+            self.status = "Nothing selected".to_owned();
+            return;
+        }
+        let target = self.panes[1 - self.active].path.clone();
+        self.start_op(
+            ops::spawn_copy_with(sources, target, ConflictPolicy::Ask),
+            "Copying",
+        );
+    }
+
+    fn begin_move(&mut self) {
+        let sources = self.panes[self.active].selection();
+        if sources.is_empty() {
+            self.status = "Nothing selected".to_owned();
+            return;
+        }
+        let target = self.panes[1 - self.active].path.clone();
+        self.start_op(
+            ops::spawn_move_with(sources, target, ConflictPolicy::Ask),
+            "Moving",
+        );
+    }
+
+    fn begin_delete(&mut self) {
+        let paths = self.panes[self.active].selection();
+        if paths.is_empty() {
+            self.status = "Nothing selected".to_owned();
+            return;
+        }
+        self.dialog = Some(FilesDialog::Delete { paths });
+    }
+
+    fn begin_mkdir(&mut self) {
+        self.dialog = Some(FilesDialog::MkDir {
+            name: String::new(),
+            focus: true,
+        });
+    }
+
+    fn start_op(&mut self, handle: OpHandle, title: &str) {
+        self.status.clear();
+        self.dialog = None;
+        self.conflict = None;
+        self.op = Some(RunningOp {
+            handle,
+            title: title.to_owned(),
+            progress: Progress::default(),
+            errors: Vec::new(),
+        });
+    }
+
+    fn do_delete(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.start_op(ops::spawn_delete(paths), "Deleting");
+    }
+
+    fn do_mkdir(&mut self, name: &str) {
+        let parent = self.panes[self.active].path.clone();
+        match ops::make_dir(&parent, name) {
+            Ok(path) => {
+                self.status = format!("created {}", short_path(&path));
+                self.panes[self.active].refresh();
+                if let Some(name) = path.file_name() {
+                    self.panes[self.active].select_name(&name.to_string_lossy());
+                }
+                self.settings_changed = true;
+                self.dialog = None;
+            }
+            Err(error) => {
+                self.status = error;
+            }
+        }
+    }
+
+    /// Picks up the answers of the worker and keeps the panel alive while one
+    /// is running. The window also calls this while the Files tab is away, so
+    /// an operation never waits for the panel to be looked at.
+    pub fn poll(&mut self) {
+        let mut finished = false;
+        let mut conflict = None;
+        if let Some(op) = self.op.as_mut() {
+            loop {
+                match op.handle.rx.try_recv() {
+                    Ok(OpMessage::Progress(progress)) => op.progress = progress,
+                    Ok(OpMessage::Conflict { src, dst, reply }) => {
+                        conflict = Some(RunningConflict { src, dst, reply });
+                    }
+                    Ok(OpMessage::Error { msg, .. }) => op.errors.push(msg),
+                    Ok(OpMessage::Finished {
+                        ok,
+                        failed,
+                        cancelled,
+                    }) => {
+                        let detail = if cancelled {
+                            format!("{}, cancelled ({} ok, {} failed)", op.title, ok, failed)
+                        } else {
+                            format!("{}, {} ok, {} failed", op.title, ok, failed)
+                        };
+                        self.status = detail;
+                        finished = true;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.status = format!("{} stopped", op.title);
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(conflict) = conflict {
+            self.conflict = Some(conflict);
+        }
+        if finished {
+            self.op = None;
+            for pane in &mut self.panes {
+                pane.refresh();
+            }
+            self.settings_changed = true;
+        }
+    }
+
+    /// Whether a worker (or a conflict question) is still alive.
+    pub fn operation_running(&self) -> bool {
+        self.op.is_some() || self.conflict.is_some()
+    }
+
+    fn show_dialogs(&mut self, ui: &mut Ui) {
+        if let Some(conflict) = self.conflict.as_mut() {
+            let mut answer = None;
+            egui::Window::new("Replace?")
+                .collapsible(false)
+                .resizable(false)
+                .default_width(380.0)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!(
+                        "{} -> {} already exists",
+                        conflict.src.display(),
+                        conflict.dst.display()
+                    ));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Overwrite").clicked() {
+                            answer = Some(ConflictChoice::Overwrite);
+                        }
+                        if ui.button("Skip").clicked() {
+                            answer = Some(ConflictChoice::Skip);
+                        }
+                        if ui.button("Overwrite all").clicked() {
+                            answer = Some(ConflictChoice::OverwriteAll);
+                        }
+                        if ui.button("Skip all").clicked() {
+                            answer = Some(ConflictChoice::SkipAll);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            answer = Some(ConflictChoice::Cancel);
+                        }
+                    });
+                });
+            if let Some(answer) = answer {
+                let _ = conflict.reply.send(answer);
+                self.conflict = None;
+            }
+            return;
+        }
+
+        if let Some(op) = self.op.as_ref() {
+            let mut cancel = false;
+            let progress = &op.progress;
+            egui::Window::new(&op.title)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(380.0)
+                .show(ui.ctx(), |ui| {
+                    let total = progress.total_items.max(1);
+                    let done = progress.done_items;
+                    ui.add(egui::ProgressBar::new(done as f32 / total as f32).show_percentage());
+                    if !progress.current_file.is_empty() {
+                        ui.label(&progress.current_file);
+                    }
+                    if let Some(error) = op.errors.last() {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            if cancel && let Some(op) = self.op.as_ref() {
+                op.handle.request_cancel();
+            }
+            return;
+        }
+
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        let mut close = false;
+        let mut create = None;
+        let mut delete = None;
+        match dialog {
+            FilesDialog::MkDir { name, focus } => {
+                egui::Window::new("New folder")
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(360.0)
+                    .show(ui.ctx(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Name");
+                            let response = ui.text_edit_singleline(name);
+                            if *focus {
+                                response.request_focus();
+                                *focus = false;
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Create").clicked() {
+                                create = Some(name.clone());
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+            }
+            FilesDialog::Delete { paths } => {
+                egui::Window::new("Delete")
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(420.0)
+                    .show(ui.ctx(), |ui| {
+                        ui.label(format!("{} item(s) are deleted permanently.", paths.len()));
+                        ui.label("There is no undo in this window.");
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Delete").clicked() {
+                                delete = Some(paths.clone());
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+            }
+        }
+        if let Some(name) = create {
+            self.do_mkdir(&name);
+        } else if let Some(paths) = delete {
+            self.do_delete(paths);
+        } else if close {
+            self.dialog = None;
+        }
+    }
+}
+
+/// A path shortened for the panel's top band.
+pub fn short_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = home.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(home.as_ref()) {
+            return format!("~{rest}");
+        }
+    }
+    text
+}
+
+/// The panel entry point used by the dock's [`TabViewer`].
+pub fn panel(ui: &mut Ui, state: &mut AppState) {
+    let header_height = state.config.header_height;
+    if let Some(action) = state.files.show(ui, header_height) {
+        match action {
+            FilesAction::OpenFile(path) => {
+                state.editor_asked = true;
+                state.pending.push(Action::OpenFile(path));
+            }
+        }
+    }
+    if state.files.settings_changed {
+        state.save_files();
+        state.files.settings_changed = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_new_panel_has_two_panes_in_the_home_or_current_directory() {
+        let files = Files::new();
+        assert_eq!(files.panes.len(), 2);
+        assert_eq!(files.panes[0].path, files.panes[1].path);
+        assert_eq!(files.active, 0);
+    }
+
+    #[test]
+    fn following_a_project_puts_both_panes_on_its_root() {
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("src")).unwrap();
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        assert_eq!(files.panes[0].path, project.path());
+        assert_eq!(files.panes[1].path, project.path());
+        assert_eq!(files.active, 0);
+    }
+
+    #[test]
+    fn activating_a_pane_changes_the_active_side() {
+        let mut files = Files::new();
+        files.activate(1);
+        assert_eq!(files.active, 1);
+        files.activate(9);
+        assert_eq!(files.active, 1);
+    }
+
+    #[test]
+    fn the_panes_come_back_after_a_project_is_reopened() {
+        let project = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(project.path()).unwrap();
+        fs::create_dir(project.path().join("src")).unwrap();
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        files.panes[1]
+            .navigate(&project.path().join("src"), None)
+            .unwrap();
+        files.panes[1].set_sort(SortMode::Name);
+        files.active = 1;
+        files.save(&workspace).unwrap();
+
+        let mut restored = Files::new();
+        restored.restore_from(&workspace, project.path());
+        assert_eq!(restored.active, 1);
+        assert_eq!(restored.panes[1].path, project.path().join("src"));
+        assert_eq!(restored.panes[1].sort, SortMode::Name);
+    }
+
+    #[test]
+    fn a_pane_that_disappeared_falls_back_to_the_project_root() {
+        let project = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(project.path()).unwrap();
+        let gone = project.path().join("gone");
+        fs::create_dir(&gone).unwrap();
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        files.panes[0].navigate(&gone, None).unwrap();
+        files.save(&workspace).unwrap();
+        fs::remove_dir(&gone).unwrap();
+
+        let mut restored = Files::new();
+        restored.restore_from(&workspace, project.path());
+        assert_eq!(restored.panes[0].path, project.path());
+    }
+
+    #[test]
+    fn copying_a_file_reaches_the_other_pane() {
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("out")).unwrap();
+        fs::write(project.path().join("a.txt"), "hello").unwrap();
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        files.panes[0].select_name("a.txt");
+        files.panes[1]
+            .navigate(&project.path().join("out"), None)
+            .unwrap();
+        files.begin_copy();
+        for _ in 0..100 {
+            files.poll();
+            if files.op.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(project.path().join("out/a.txt").is_file());
+    }
+}

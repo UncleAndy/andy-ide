@@ -366,6 +366,8 @@ pub struct AppState {
     pub rename: crate::ui::rename::Rename,
     /// The terminal tab: a shell on a pseudo-terminal.
     pub terminal: crate::ui::terminal::Terminal,
+    /// The two-pane file manager panel.
+    pub files: crate::ui::files::Files,
     /// The repository behind the project, and what it last said.
     pub git: crate::git::GitState,
     /// The conversation with an agent, and the worker that owns it.
@@ -507,6 +509,7 @@ impl AppState {
             blame: None,
             rename: crate::ui::rename::Rename::new(),
             terminal: crate::ui::terminal::Terminal::new(),
+            files: crate::ui::files::Files::new(),
             git: crate::git::GitState::default(),
             agent: crate::agent::AgentState::default(),
             mcp: None,
@@ -926,6 +929,7 @@ impl AppState {
                 self.buffers.clear();
                 self.start_watching(&canonical.clone());
                 self.restore_terminals();
+                self.restore_files();
                 self.restore_tabs();
             }
             Err(error) => {
@@ -2148,6 +2152,31 @@ impl AppState {
         if let Some(Err(error)) = result {
             self.status = format!("cannot save terminals: {error}");
         }
+    }
+
+    /// Writes the two file panes into the project's `.andy-ide` directory.
+    pub fn save_files(&mut self) {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return;
+        };
+        if let Err(error) = self.files.save(workspace) {
+            self.status = error;
+        }
+    }
+
+    /// Loads the panes of the project in front, or starts them at its root.
+    pub fn restore_files(&mut self) {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return;
+        };
+        let Some(root) = self
+            .project
+            .as_ref()
+            .map(|project| project.root().to_path_buf())
+        else {
+            return;
+        };
+        self.files.restore_from(workspace, &root);
     }
 
     /// Loads the project's saved terminal panes; the shells start when the panel is next shown.

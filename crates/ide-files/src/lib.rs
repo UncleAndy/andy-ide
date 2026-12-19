@@ -7,4 +7,6 @@
 pub mod listing;
 pub mod ops;
 
-pub use listing::{Columns, Entry, SortMode, filter_matches, list_dir, sort_entries};
+pub use listing::{
+    Columns, Entry, SortMode, filter_matches, format_size, format_time, list_dir, sort_entries,
+};

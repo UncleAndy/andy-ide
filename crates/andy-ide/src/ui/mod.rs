@@ -4,6 +4,7 @@ pub mod agent;
 pub mod completion;
 pub mod diff;
 pub mod editor;
+pub mod files;
 pub mod folder;
 pub mod git;
 pub mod history;
@@ -116,6 +117,7 @@ pub enum Tab {
     Diff,
     History,
     Agent,
+    Files,
 }
 
 /// Where a panel belongs when it is put back on screen.
@@ -139,7 +141,7 @@ impl Tab {
     ///
     /// `History` is kept in the enum so a workspace saved by an older build still parses, but
     /// the commits are read inside the Git panel now and History is not a panel of its own.
-    pub const ALL: [Tab; 7] = [
+    pub const ALL: [Tab; 8] = [
         Tab::Projects,
         Tab::Editor,
         Tab::Problems,
@@ -147,6 +149,7 @@ impl Tab {
         Tab::Git,
         Tab::Diff,
         Tab::Agent,
+        Tab::Files,
     ];
 
     pub fn title(self) -> &'static str {
@@ -159,6 +162,7 @@ impl Tab {
             Tab::Diff => "Diff",
             Tab::History => "History",
             Tab::Agent => "Agent",
+            Tab::Files => "Files",
         }
     }
 
@@ -174,6 +178,7 @@ impl Tab {
             Tab::Diff => "diff",
             Tab::History => "history",
             Tab::Agent => "agent",
+            Tab::Files => "files",
         }
     }
 
@@ -234,6 +239,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Diff => diff::panel(ui, self.state),
             Tab::History => history::panel(ui, self.state),
             Tab::Agent => agent::panel(ui, self.state),
+            Tab::Files => files::panel(ui, self.state),
         }
     }
 
@@ -245,7 +251,9 @@ impl TabViewer for Viewer<'_> {
     /// keeps both: the way across is the dock's.
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Editor | Tab::Projects | Tab::Diff | Tab::Agent | Tab::Terminal => [false, true],
+            Tab::Editor | Tab::Projects | Tab::Diff | Tab::Agent | Tab::Terminal | Tab::Files => {
+                [false, true]
+            }
             Tab::Git | Tab::History | Tab::Problems => [true, true],
         }
     }
@@ -347,6 +355,7 @@ mod tests {
             Tab::Diff,
             Tab::Agent,
             Tab::Terminal,
+            Tab::Files,
         ] {
             assert_eq!(
                 viewer.scroll_bars(&tab),

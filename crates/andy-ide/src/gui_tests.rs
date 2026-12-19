@@ -15594,3 +15594,47 @@ mod the_window_title_row {
         }
     }
 }
+
+mod the_files_panel {
+    use super::*;
+
+    #[test]
+    fn files_is_put_away_at_start_and_opens_from_the_menu() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], Some("a.txt"));
+        assert!(
+            gui.app().dock.find_tab(&Tab::Files).is_none(),
+            "the Files panel took a place in a project that never asked for it"
+        );
+
+        gui.harness.get_by_label("Panels").click();
+        gui.settle();
+        gui.harness.get_by_label("Files").click();
+        gui.settle();
+        gui.harness.key_press(egui::Key::Escape);
+        gui.settle();
+
+        assert!(
+            gui.app().dock.find_tab(&Tab::Files).is_some(),
+            "the Files panel did not come back from the Panels menu"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_file_in_files_opens_it_in_the_editor() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], None);
+        {
+            let app = gui.app_mut();
+            crate::app::show_panel(&mut app.dock, &mut app.state, Tab::Files);
+        }
+        gui.settle();
+        gui.app_mut().state.files.panes[0].select_name("a.txt");
+        gui.harness.key_press(egui::Key::Enter);
+        gui.settle();
+
+        let active = gui.active_tab().expect("no file was opened");
+        assert!(
+            active.ends_with("a.txt"),
+            "the editor opened {active:?}, not a.txt"
+        );
+    }
+}

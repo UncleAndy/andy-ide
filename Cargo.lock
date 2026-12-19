@@ -258,6 +258,7 @@ dependencies = [
  "ide-agents",
  "ide-buffer",
  "ide-core",
+ "ide-files",
  "ide-git",
  "ide-lsp",
  "ide-syntax",

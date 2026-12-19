@@ -166,6 +166,7 @@ impl Drop for App {
         // A window that goes away stops its shells and keeps the terminal output of the project
         // it was showing; the pane snapshots are written before the processes are stopped.
         self.state.save_terminals();
+        self.state.save_files();
         self.state.terminal.shutdown();
     }
 }
@@ -175,7 +176,7 @@ impl Drop for App {
 /// The diff and the history are windows onto the repository the Git panel already shows, and the
 /// Git panel says the same things from inside itself; a project that wants them as panels of their
 /// own asks in the Panels menu, and the answer is remembered with the project.
-const PUT_AWAY_AT_START: [Tab; 2] = [Tab::Diff, Tab::History];
+const PUT_AWAY_AT_START: [Tab; 3] = [Tab::Diff, Tab::History, Tab::Files];
 
 /// Editor in the middle, projects on the left, problems along the bottom.
 ///
@@ -281,6 +282,13 @@ impl App {
         self.state.editor_drawn = false;
         // Git reads happen on panel entry and action completion, never on an idle-frame timer.
         self.state.git.begin_frame();
+        // File operations belong to the window, not to a visible tab: a copy
+        // that finishes while Files is behind the editor must still be taken.
+        self.state.files.poll();
+        if self.state.files.operation_running() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         // The worker is given a door into this window: an event that arrives while the window
         // is away has nobody to read it, and the frame that would read it may never come.
         self.state.agent.waker.watch(ui.ctx());

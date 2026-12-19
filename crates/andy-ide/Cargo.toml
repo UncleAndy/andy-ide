@@ -9,6 +9,7 @@ description = "The andy-ide application"
 
 [dependencies]
 ide-core = { path = "../ide-core" }
+ide-files = { version = "0.5.1", path = "../ide-files" }
 ide-lsp = { path = "../ide-lsp" }
 lsp-types = "0.97"
 ide-buffer = { path = "../ide-buffer" }
