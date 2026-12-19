@@ -284,10 +284,7 @@ impl PreviewPane {
                             let available = ui.available_size();
                             if available.x > 1.0 && available.y > 1.0 {
                                 let texture_size = handle.resolution_vec2();
-                                let scale = (available.x / texture_size.x)
-                                    .min(available.y / texture_size.y)
-                                    .max(0.01);
-                                let size = texture_size * scale;
+                                let size = preview_image_size(meta, texture_size, available);
                                 ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                                     ui.add(
                                         egui::Image::from_texture(handle).fit_to_exact_size(size),
@@ -1377,6 +1374,23 @@ fn printable(byte: u8) -> char {
     }
 }
 
+/// Fits an image into the preview area without enlarging it past its own size.
+fn preview_image_size(
+    meta: &ImageMeta,
+    texture_size: egui::Vec2,
+    available: egui::Vec2,
+) -> egui::Vec2 {
+    let original = if meta.width > 0 && meta.height > 0 {
+        egui::vec2(meta.width as f32, meta.height as f32)
+    } else {
+        texture_size
+    };
+    let scale = (available.x / original.x)
+        .min(available.y / original.y)
+        .clamp(0.01, 1.0);
+    original * scale
+}
+
 fn decode_exif_thumbnail(bytes: &[u8]) -> Option<(ColorImage, ImageMeta)> {
     let mut cursor = std::io::Cursor::new(bytes);
     let exif = exif::Reader::new().read_from_container(&mut cursor).ok()?;
@@ -1717,5 +1731,21 @@ mod tests {
         assert!(!is_video_path(&source));
         assert!(is_pdf_path(Path::new("doc.pdf")));
         assert!(!is_audio_path(Path::new("clip.mp4")));
+    }
+
+    #[test]
+    fn a_small_image_is_shown_at_its_own_size_and_a_large_one_is_fitted() {
+        let meta = ImageMeta {
+            width: 320,
+            height: 200,
+            note: None,
+        };
+        let texture = egui::vec2(320.0, 200.0);
+        assert_eq!(
+            preview_image_size(&meta, texture, egui::vec2(1000.0, 800.0)),
+            egui::vec2(320.0, 200.0)
+        );
+        let fitted = preview_image_size(&meta, texture, egui::vec2(160.0, 400.0));
+        assert!((fitted.x - 160.0).abs() < 0.01 && (fitted.y - 100.0).abs() < 0.01);
     }
 }
