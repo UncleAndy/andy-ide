@@ -52,6 +52,8 @@ infer = "0.22"
 lofty = "0.22"
 # Pure-Rust PDF rasterizer for the Files preview.
 hayro = "0.10"
+# SVG rasterizer for the Files preview (text and embedded raster images included).
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 # Fallback container parsers when ffprobe is not installed.
 mp4 = "0.14"
 matroska = "0.30"

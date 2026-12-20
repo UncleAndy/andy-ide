@@ -6,8 +6,8 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -17,6 +17,8 @@ use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::peniko::ImageAlphaType;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
+use resvg::tiny_skia;
+use resvg::usvg::{FontdbResolver, Options as SvgOptions, Resolvers, Tree as SvgTree};
 
 use egui::{
     Align2, ColorImage, Context, Rect, RichText, Sense, Stroke, StrokeKind, TextStyle,
@@ -88,7 +90,7 @@ impl PreviewPane {
     pub fn new(pane: usize, path: PathBuf) -> Self {
         let (req_tx, req_rx) = mpsc::channel::<Request>();
         let (res_tx, res_rx) = mpsc::channel::<Response>();
-        let (full_tx, full_rx) = mpsc::channel::<(u64, Vec<u8>)>();
+        let (full_tx, full_rx) = mpsc::channel::<(u64, PathBuf, Vec<u8>)>();
         let full_res = res_tx.clone();
         thread::spawn(move || full_worker(full_rx, full_res));
         thread::spawn(move || fast_worker(req_rx, res_tx, full_tx));
@@ -315,7 +317,7 @@ impl PreviewPane {
 fn fast_worker(
     req_rx: Receiver<Request>,
     res_tx: Sender<Response>,
-    full_tx: Sender<(u64, Vec<u8>)>,
+    full_tx: Sender<(u64, PathBuf, Vec<u8>)>,
 ) {
     while let Ok(mut request) = req_rx.recv() {
         while let Ok(newer) = req_rx.try_recv() {
@@ -417,7 +419,7 @@ fn fast_worker(
                     continue;
                 }
             };
-            if is_jpeg(&data) {
+            if !is_svg_path(path) && is_jpeg(&data) {
                 if let Some((image, meta)) = decode_exif_thumbnail(&data) {
                     let _ = res_tx.send(Response::Image {
                         id,
@@ -425,7 +427,9 @@ fn fast_worker(
                         meta,
                         refining: true,
                     });
-                } else if let Some((image, meta)) = decode_image(&data, QUICK_MAX_SIDE) {
+                } else if let Some((image, meta)) =
+                    decode_preview_image(path, &data, QUICK_MAX_SIDE)
+                {
                     let _ = res_tx.send(Response::Image {
                         id,
                         image,
@@ -433,7 +437,7 @@ fn fast_worker(
                         refining: true,
                     });
                 }
-            } else if let Some((image, meta)) = decode_image(&data, QUICK_MAX_SIDE) {
+            } else if let Some((image, meta)) = decode_preview_image(path, &data, QUICK_MAX_SIDE) {
                 let _ = res_tx.send(Response::Image {
                     id,
                     image,
@@ -441,7 +445,7 @@ fn fast_worker(
                     refining: true,
                 });
             }
-            let _ = full_tx.send((id, data));
+            let _ = full_tx.send((id, path.clone(), data));
             continue;
         }
         let mut file = match File::open(path) {
@@ -479,13 +483,14 @@ fn fast_worker(
     }
 }
 
-fn full_worker(full_rx: Receiver<(u64, Vec<u8>)>, res_tx: Sender<Response>) {
-    while let Ok((mut id, mut data)) = full_rx.recv() {
-        while let Ok((newer_id, newer_data)) = full_rx.try_recv() {
+fn full_worker(full_rx: Receiver<(u64, PathBuf, Vec<u8>)>, res_tx: Sender<Response>) {
+    while let Ok((mut id, mut path, mut data)) = full_rx.recv() {
+        while let Ok((newer_id, newer_path, newer_data)) = full_rx.try_recv() {
             id = newer_id;
+            path = newer_path;
             data = newer_data;
         }
-        if let Some((image, meta)) = decode_image(&data, FULL_MAX_SIDE) {
+        if let Some((image, meta)) = decode_preview_image(&path, &data, FULL_MAX_SIDE) {
             let _ = res_tx.send(Response::Image {
                 id,
                 image,
@@ -1131,7 +1136,7 @@ fn is_image_path(path: &Path) -> bool {
         .map(str::to_ascii_lowercase);
     matches!(
         extension.as_deref(),
-        Some("png" | "jpg" | "jpeg" | "jpe" | "gif" | "webp" | "bmp" | "ico")
+        Some("png" | "jpg" | "jpeg" | "jpe" | "gif" | "webp" | "bmp" | "ico" | "svg")
     )
 }
 
@@ -1434,6 +1439,80 @@ fn decode_exif_thumbnail(bytes: &[u8]) -> Option<(ColorImage, ImageMeta)> {
             note: None,
         },
     ))
+}
+
+fn decode_preview_image(
+    path: &Path,
+    bytes: &[u8],
+    max_side: u32,
+) -> Option<(ColorImage, ImageMeta)> {
+    if is_svg_path(path) {
+        decode_svg(bytes, path, max_side)
+    } else {
+        decode_image(bytes, max_side)
+    }
+}
+
+fn is_svg_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+fn svg_fonts() -> &'static FontdbResolver {
+    static FONTS: OnceLock<FontdbResolver> = OnceLock::new();
+    FONTS.get_or_init(FontdbResolver::system)
+}
+
+fn decode_svg(bytes: &[u8], path: &Path, max_side: u32) -> Option<(ColorImage, ImageMeta)> {
+    let options = SvgOptions {
+        resources_dir: path.parent().map(Path::to_path_buf),
+        ..SvgOptions::default()
+    };
+    let resolvers = Resolvers {
+        font: svg_fonts(),
+        ..Resolvers::default()
+    };
+    let tree = SvgTree::from_data(bytes, &options, &resolvers).ok()?;
+    let size = tree.size();
+    let width = size.width();
+    let height = size.height();
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let max_dimension = width.max(height);
+    let scale = max_side as f32 / max_dimension;
+    let out_width = ((width * scale).round() as i64).clamp(1, i64::from(max_side)) as u32;
+    let out_height = ((height * scale).round() as i64).clamp(1, i64::from(max_side)) as u32;
+    let mut pixmap = tiny_skia::Pixmap::new(out_width, out_height)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let mut rgba = pixmap.take();
+    unpremultiply_rgba(&mut rgba);
+    Some((
+        ColorImage::from_rgba_unmultiplied([out_width as usize, out_height as usize], &rgba),
+        ImageMeta {
+            width: width.round().max(1.0) as usize,
+            height: height.round().max(1.0) as usize,
+            note: Some("SVG".to_owned()),
+        },
+    ))
+}
+
+fn unpremultiply_rgba(pixels: &mut [u8]) {
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 0 {
+            pixel[..3].fill(0);
+        } else if alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
 }
 
 fn decode_image(bytes: &[u8], max_side: u32) -> Option<(ColorImage, ImageMeta)> {
@@ -1747,5 +1826,55 @@ mod tests {
         );
         let fitted = preview_image_size(&meta, texture, egui::vec2(160.0, 400.0));
         assert!((fitted.x - 160.0).abs() < 0.01 && (fitted.y - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_svg_is_rasterized_with_its_own_dimensions_and_transparency() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logo.svg");
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32" viewBox="0 0 64 32">
+            <rect x="0" y="0" width="32" height="32" fill="#ff0000"/>
+        </svg>"##;
+        let (image, meta) = decode_svg(svg, &path, 64).unwrap();
+        assert_eq!((meta.width, meta.height), (64, 32));
+        assert_eq!(meta.note.as_deref(), Some("SVG"));
+        assert_eq!(image.resolution(), [64, 32]);
+        let painted = image.pixels()[16 * 64 + 16];
+        assert_eq!(
+            (painted.r(), painted.g(), painted.b(), painted.a()),
+            (255, 0, 0, 255)
+        );
+        let empty = image.pixels()[16 * 64 + 48];
+        assert_eq!(empty.a(), 0);
+    }
+
+    #[test]
+    fn an_svg_file_previews_as_a_picture_in_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("icon.SVG");
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24" viewBox="0 0 48 24">
+            <circle cx="24" cy="12" r="10" fill="#3366cc"/>
+        </svg>"##;
+        std::fs::write(&path, svg).unwrap();
+        assert!(is_image_path(&path));
+        assert!(!is_text_path(&path));
+        let mut preview = PreviewPane::new(1, path);
+        let ctx = Context::default();
+        for _ in 0..400 {
+            preview.poll(&ctx);
+            if !preview.loading() && preview.texture.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(preview.texture.is_some(), "the SVG preview did not arrive");
+        match &preview.content {
+            Content::Image { meta, refining } => {
+                assert_eq!((meta.width, meta.height), (48, 24));
+                assert_eq!(meta.note.as_deref(), Some("SVG"));
+                assert!(!refining);
+            }
+            _ => panic!("the SVG metadata did not arrive"),
+        }
     }
 }
