@@ -15975,3 +15975,91 @@ mod the_files_preview {
         assert_eq!(gui.app().state.files.preview_path(), None);
     }
 }
+
+mod the_files_favorites {
+    use super::*;
+
+    fn open_files(gui: &mut Gui) {
+        let app = gui.app_mut();
+        crate::app::show_panel(&mut app.dock, &mut app.state, Tab::Files);
+        gui.settle();
+    }
+
+    #[test]
+    fn f9_opens_favorites_and_enter_goes_to_the_current_project() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], None);
+        open_files(&mut gui);
+        let root = gui
+            .app()
+            .state
+            .project
+            .as_ref()
+            .expect("project")
+            .root()
+            .to_path_buf();
+        let inside = root.join("inside");
+        std::fs::create_dir(&inside).unwrap();
+        gui.app_mut().state.files.panes[0]
+            .navigate(&inside, None)
+            .unwrap();
+        gui.settle();
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F9);
+        gui.settle();
+        assert!(
+            gui.app().state.files.favorite_paths().contains(&inside),
+            "Shift+F9 did not add the current directory"
+        );
+        gui.harness.key_press(egui::Key::F9);
+        gui.settle();
+        assert!(gui.app().state.files.favorite_dialog_open());
+        gui.harness.key_press(egui::Key::Home);
+        gui.settle();
+        gui.harness.key_press(egui::Key::Enter);
+        gui.settle();
+        assert!(!gui.app().state.files.favorite_dialog_open());
+        assert_eq!(gui.app().state.files.panes[0].path, root);
+    }
+
+    #[test]
+    fn favorite_delete_asks_for_confirmation_and_escape_keeps_the_directory() {
+        let mut gui = Gui::new(&[("a.txt", "one\n")], None);
+        open_files(&mut gui);
+        let root = gui
+            .app()
+            .state
+            .project
+            .as_ref()
+            .expect("project")
+            .root()
+            .to_path_buf();
+        let inside = root.join("inside");
+        std::fs::create_dir(&inside).unwrap();
+        gui.app_mut().state.files.panes[0]
+            .navigate(&inside, None)
+            .unwrap();
+        gui.settle();
+        gui.harness
+            .key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F9);
+        gui.settle();
+        gui.harness.key_press(egui::Key::F9);
+        gui.settle();
+        gui.harness.key_press(egui::Key::Delete);
+        gui.settle();
+        assert!(
+            gui.app().state.files.favorite_paths().contains(&inside),
+            "Delete removed the favorite without confirmation"
+        );
+        gui.harness.key_press(egui::Key::Enter);
+        gui.settle();
+        assert!(
+            !gui.app().state.files.favorite_paths().contains(&inside),
+            "Enter did not confirm removing the favorite"
+        );
+        assert!(gui.app().state.files.favorite_dialog_open());
+        gui.harness.key_press(egui::Key::Escape);
+        gui.settle();
+        assert!(!gui.app().state.files.favorite_dialog_open());
+        assert_eq!(gui.app().state.files.panes[0].path, inside);
+    }
+}

@@ -44,6 +44,8 @@ pub struct SavedPane {
 pub struct SavedFiles {
     pub active: usize,
     pub panes: [SavedPane; 2],
+    #[serde(default)]
+    pub favorites: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +76,15 @@ struct ArchiveTransfer {
     entries: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+struct FavoriteEntry {
+    label: String,
+    path: PathBuf,
+    fixed: bool,
+}
+
+const FIXED_FAVORITE_COUNT: usize = 3;
+
 enum FilesDialog {
     Transfer {
         kind: TransferKind,
@@ -99,6 +110,10 @@ enum FilesDialog {
         mask: String,
         files_only: bool,
         focus: bool,
+    },
+    Favorite {
+        selected: usize,
+        confirm_remove: Option<usize>,
     },
 }
 
@@ -137,6 +152,10 @@ pub struct Files {
     preview: Option<PreviewPane>,
     /// Set while the system opener is starting the associated application.
     opening: Option<OpeningFile>,
+    /// Directories added to the Favorite window by Shift+F9.
+    favorites: Vec<PathBuf>,
+    /// The root of the current project, for the fixed Favorite entry.
+    project_root: PathBuf,
 }
 
 impl Default for Files {
@@ -181,6 +200,8 @@ impl Files {
             dialog: None,
             preview: None,
             opening: None,
+            favorites: Vec::new(),
+            project_root: root.to_path_buf(),
         }
     }
 
@@ -204,6 +225,7 @@ impl Files {
                     show_hidden: self.panes[1].show_hidden,
                 },
             ],
+            favorites: self.favorites.clone(),
         }
     }
 
@@ -236,6 +258,8 @@ impl Files {
             ),
         ];
         self.active = saved.active.min(1);
+        self.favorites = saved.favorites;
+        self.project_root = root.to_path_buf();
         self.status.clear();
         self.settings_changed = false;
         self.op = None;
@@ -245,6 +269,8 @@ impl Files {
     }
 
     pub fn follow_root(&mut self, root: &Path) {
+        self.project_root = root.to_path_buf();
+        self.favorites.clear();
         self.panes = [
             Pane::new(
                 root.to_path_buf(),
@@ -283,6 +309,100 @@ impl Files {
     #[cfg(test)]
     pub fn preview_path(&self) -> Option<&Path> {
         self.preview.as_ref().and_then(PreviewPane::path)
+    }
+
+    /// The three fixed entries followed by the directories added by Shift+F9.
+    fn favorite_entries(&self) -> Vec<FavoriteEntry> {
+        let home = ide_core::launch::home()
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let (root_label, root_path) = if cfg!(windows) {
+            ("C:\\".to_owned(), PathBuf::from("C:\\"))
+        } else {
+            ("Root".to_owned(), PathBuf::from("/"))
+        };
+        let mut entries = vec![
+            FavoriteEntry {
+                label: "Current project".to_owned(),
+                path: self.project_root.clone(),
+                fixed: true,
+            },
+            FavoriteEntry {
+                label: "User home".to_owned(),
+                path: home,
+                fixed: true,
+            },
+            FavoriteEntry {
+                label: root_label,
+                path: root_path,
+                fixed: true,
+            },
+        ];
+        entries.extend(self.favorites.iter().cloned().map(|path| FavoriteEntry {
+            label: String::new(),
+            path,
+            fixed: false,
+        }));
+        entries
+    }
+
+    fn open_favorites(&mut self) {
+        let selected = self
+            .favorite_entries()
+            .iter()
+            .position(|entry| entry.path == self.panes[self.active].path)
+            .unwrap_or(0);
+        self.dialog = Some(FilesDialog::Favorite {
+            selected,
+            confirm_remove: None,
+        });
+    }
+
+    fn add_current_to_favorites(&mut self) {
+        if self.panes[self.active].archive.is_some() {
+            self.status = "favorites are not available inside archives".to_owned();
+            return;
+        }
+        let path = self.panes[self.active].path.clone();
+        if self
+            .favorite_entries()
+            .iter()
+            .any(|entry| entry.path == path)
+        {
+            self.status = format!("already in favorites: {}", short_path(&path));
+            return;
+        }
+        self.favorites.push(path.clone());
+        self.settings_changed = true;
+        self.status = format!("added to favorites: {}", short_path(&path));
+    }
+
+    fn favorite_go_to(&mut self, path: &Path) -> Result<(), String> {
+        self.panes[self.active].navigate(path, None)?;
+        self.settings_changed = true;
+        self.status = format!("opened {}", short_path(path));
+        Ok(())
+    }
+
+    fn remove_favorite(&mut self, index: usize) -> bool {
+        if index >= self.favorites.len() {
+            return false;
+        }
+        let path = self.favorites.remove(index);
+        self.settings_changed = true;
+        self.status = format!("removed from favorites: {}", short_path(&path));
+        true
+    }
+
+    #[cfg(test)]
+    pub fn favorite_paths(&self) -> &[PathBuf] {
+        &self.favorites
+    }
+
+    #[cfg(test)]
+    pub fn favorite_dialog_open(&self) -> bool {
+        matches!(self.dialog, Some(FilesDialog::Favorite { .. }))
     }
 
     fn toggle_preview(&mut self) {
@@ -566,6 +686,9 @@ impl Files {
             if ui.button("F8 Delete").clicked() {
                 self.begin_delete();
             }
+            if ui.button("F9 Favorite").clicked() {
+                self.open_favorites();
+            }
         });
         action
     }
@@ -604,6 +727,8 @@ impl Files {
         let mut invert_marks = false;
         let mut restore_marks = false;
         let mut preview_key = false;
+        let mut favorite_key = false;
+        let mut add_favorite = false;
 
         ui.input_mut(|input| {
             if input.consume_key(Modifiers::SHIFT, Key::F6) {
@@ -629,6 +754,12 @@ impl Files {
             }
             if input.consume_key(Modifiers::NONE, Key::F8) {
                 delete_key = true;
+            }
+            if input.consume_key(Modifiers::SHIFT, Key::F9) {
+                add_favorite = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::F9) {
+                favorite_key = true;
             }
             if input.consume_key(Modifiers::NONE, Key::Tab) {
                 next_pane = true;
@@ -713,6 +844,12 @@ impl Files {
         }
         if preview_key {
             self.toggle_preview();
+        }
+        if favorite_key {
+            self.open_favorites();
+        }
+        if add_favorite {
+            self.add_current_to_favorites();
         }
         if refresh {
             self.active_pane().refresh();
@@ -1083,6 +1220,143 @@ impl Files {
         self.op.is_some() || self.conflict.is_some()
     }
 
+    fn show_favorite_dialog(&mut self, ui: &mut Ui, panel_rect: egui::Rect) {
+        use egui::{Key, Modifiers};
+        let entries = self.favorite_entries();
+        let Some(FilesDialog::Favorite {
+            selected,
+            confirm_remove,
+        }) = self.dialog.as_mut()
+        else {
+            return;
+        };
+        let mut selected = (*selected).min(entries.len().saturating_sub(1));
+        let mut confirm_remove = *confirm_remove;
+        let mut close = false;
+        let mut navigate = None;
+        let mut remove = None;
+
+        if let Some(remove_index) = confirm_remove {
+            let (enter, escape) = ui.input_mut(|input| {
+                (
+                    input.consume_key(Modifiers::NONE, Key::Enter),
+                    input.consume_key(Modifiers::NONE, Key::Escape),
+                )
+            });
+            if enter {
+                remove = Some(remove_index);
+            } else if escape {
+                confirm_remove = None;
+            }
+        } else {
+            let (up, down, home, end, enter, delete, escape) = ui.input_mut(|input| {
+                (
+                    input.consume_key(Modifiers::NONE, Key::ArrowUp),
+                    input.consume_key(Modifiers::NONE, Key::ArrowDown),
+                    input.consume_key(Modifiers::NONE, Key::Home),
+                    input.consume_key(Modifiers::NONE, Key::End),
+                    input.consume_key(Modifiers::NONE, Key::Enter),
+                    input.consume_key(Modifiers::NONE, Key::Delete),
+                    input.consume_key(Modifiers::NONE, Key::Escape),
+                )
+            });
+            if up {
+                selected = selected.saturating_sub(1);
+            }
+            if down {
+                selected = (selected + 1).min(entries.len().saturating_sub(1));
+            }
+            if home {
+                selected = 0;
+            }
+            if end {
+                selected = entries.len().saturating_sub(1);
+            }
+            if let Some(entry) = entries.get(selected) {
+                if enter {
+                    navigate = Some(entry.path.clone());
+                } else if delete {
+                    if entry.fixed {
+                        self.status = "fixed favorites cannot be removed".to_owned();
+                    } else {
+                        confirm_remove = Some(selected - FIXED_FAVORITE_COUNT);
+                    }
+                }
+            }
+            if escape {
+                close = true;
+            }
+        }
+
+        centered_window("Favorite", panel_rect)
+            .default_width(520.0)
+            .show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for (index, entry) in entries.iter().enumerate() {
+                            let text = if entry.fixed {
+                                format!("{:<16} {}", entry.label, short_path(&entry.path))
+                            } else {
+                                short_path(&entry.path)
+                            };
+                            let response = ui.selectable_label(index == selected, text);
+                            if response.clicked() {
+                                selected = index;
+                            }
+                            if response.double_clicked() {
+                                navigate = Some(entry.path.clone());
+                            }
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.weak("Enter: go   Del: remove   Esc: close");
+            });
+
+        if let Some(remove_index) = confirm_remove {
+            let path = entries
+                .get(remove_index + FIXED_FAVORITE_COUNT)
+                .map(|entry| short_path(&entry.path))
+                .unwrap_or_default();
+            centered_window("Remove favorite", panel_rect)
+                .default_width(420.0)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!("Remove {path} from favorites?"));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Remove").clicked() {
+                            remove = Some(remove_index);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            confirm_remove = None;
+                        }
+                    });
+                });
+        }
+
+        if let Some(remove_index) = remove {
+            self.remove_favorite(remove_index);
+            confirm_remove = None;
+            selected = selected.min(entries.len().saturating_sub(2));
+        }
+        if let Some(path) = navigate {
+            match self.favorite_go_to(&path) {
+                Ok(()) => close = true,
+                Err(error) => self.status = error,
+            }
+        }
+        if close {
+            self.dialog = None;
+        } else if let Some(FilesDialog::Favorite {
+            selected: current,
+            confirm_remove: current_confirm,
+        }) = self.dialog.as_mut()
+        {
+            *current = selected;
+            *current_confirm = confirm_remove;
+        }
+    }
+
     fn show_dialogs(&mut self, ui: &mut Ui, panel_rect: egui::Rect) {
         if let Some(conflict) = self.conflict.as_mut() {
             let mut answer = None;
@@ -1171,6 +1445,11 @@ impl Files {
             if cancel && let Some(op) = self.op.as_ref() {
                 op.handle.request_cancel();
             }
+            return;
+        }
+
+        if matches!(self.dialog, Some(FilesDialog::Favorite { .. })) {
+            self.show_favorite_dialog(ui, panel_rect);
             return;
         }
 
@@ -1318,6 +1597,7 @@ impl Files {
                         }
                     });
             }
+            FilesDialog::Favorite { .. } => {}
             FilesDialog::Rename { path, name, focus } => {
                 centered_window("Rename", panel_rect)
                     .default_width(420.0)
@@ -1714,5 +1994,54 @@ mod tests {
         assert!(files.opening.is_none());
         assert!(files.status.contains("Could not open"));
         assert!(files.status.contains("no association"));
+    }
+
+    #[test]
+    fn favorites_start_with_three_fixed_entries_and_shift_f9_adds_a_directory() {
+        let project = tempfile::tempdir().unwrap();
+        let sub = project.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        files.panes[0].navigate(&sub, None).unwrap();
+        files.add_current_to_favorites();
+        assert_eq!(files.favorite_paths(), std::slice::from_ref(&sub));
+        files.add_current_to_favorites();
+        assert_eq!(
+            files.favorite_paths().len(),
+            1,
+            "a directory was added twice"
+        );
+
+        let entries = files.favorite_entries();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].label, "Current project");
+        assert_eq!(entries[0].path, project.path());
+        assert_eq!(entries[1].label, "User home");
+        let root_label = if cfg!(windows) { "C:\\" } else { "Root" };
+        assert_eq!(entries[2].label, root_label);
+        assert!(entries[0].fixed && entries[1].fixed && entries[2].fixed);
+        assert_eq!(entries[3].path, sub);
+        assert!(!entries[3].fixed);
+    }
+
+    #[test]
+    fn favorites_are_removed_only_from_the_custom_list_and_survive_a_reopen() {
+        let project = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(project.path()).unwrap();
+        let sub = project.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let mut files = Files::new();
+        files.follow_root(project.path());
+        files.panes[0].navigate(&sub, None).unwrap();
+        files.add_current_to_favorites();
+        files.save(&workspace).unwrap();
+
+        let mut restored = Files::new();
+        restored.restore_from(&workspace, project.path());
+        assert_eq!(restored.favorite_paths(), &[sub]);
+        assert!(restored.remove_favorite(0));
+        assert!(restored.favorite_paths().is_empty());
+        assert!(!restored.remove_favorite(0));
     }
 }
