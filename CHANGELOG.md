@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] — 2026-12-20
+
+A follow-up to 0.6.0: the Files tab gets a Favorite window for quick directory navigation.
+
+### Files
+
+- `F9` / `F9 Favorite` opens the Favorite window with the fixed `Current project`, `User home` and `Root` (or `C:\` on Windows) entries followed by custom directories. `Shift+F9` adds the active pane's current directory, `Enter` (or a double click) navigates, `Del` removes a custom entry after confirmation, and `Esc` closes without navigating; the fixed entries cannot be removed. Custom entries are saved in `.andy-ide/files.json`.
+
+### Tests
+
+- Unit and GUI checks cover the fixed entries, adding and deduplicating a favorite, saving/restoring the list, navigation by `Enter`, and the delete confirmation/`Esc` behaviour.
+
 ## [0.6.0] — 2026-12-19
 
 A feature release: a new two-pane Files tab with file operations, a separate appearance and a full preview mode, plus metadata previews for audio, video, PDF, archives and AI model weights.
@@ -13,7 +25,6 @@ A feature release: a new two-pane Files tab with file operations, a separate app
 - New **Files** dock tab with two independent panes, starting at the project root and restoring their paths, sorting, columns, hidden-file switch and active side from `.andy-ide/files.json`.
 - Keyboard navigation (`arrows`, `PageUp`/`PageDown`, `Home`/`End`, `Tab`, `Enter`, `Backspace`, `Alt+Left`), column sorting, hidden files, per-pane marks (`Insert`/`Space`, `Ctrl+A`, `Ctrl+Shift+A`), mask selection (`+`, `-`, `*`, `/`), directory statistics and narrow scrollbars.
 - `F5 Copy`, `F6 Move`, `Shift+F6 Rename`, `F7 New folder`, `F8 Delete`, `F2 Refresh` and `F1 Terminal`: confirmations, target-path editing, detailed item/byte progress, overwrite/skip conflicts, cancellation, validation and centred dialogs with `Enter` confirmation.
-- `F9 Favorite` window with fixed `Current project`, `User home` and `Root`/`C:\` entries, `Shift+F9` adding the current directory, `Enter` navigating, `Del` removing custom entries after confirmation and `Esc` closing without navigation; custom entries are saved in `.andy-ide/files.json`.
 - Separate Files appearance in Settings: themes `Auto`, `MC`, `MC Dark` from Midnight Commander skins, fonts `Hack`/`JetBrains Mono`/`Geist Mono`, marked-row styles (`Color only`, `Bold`, `Underline`, `Inverse`, `Bold + underline`), separator colour, pane frames, full-height column dividers and footer statistics. Values are stored as `files_theme`, `files_font`, `files_mark_style` and `files_line_color`.
 - New workspace crate `ide-files` for listing, sorting, operations and archives; MIT attribution is in `crates/ide-files/NOTICE`.
 
