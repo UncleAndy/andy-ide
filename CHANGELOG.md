@@ -11,7 +11,6 @@ A follow-up to 0.6.0: the Files tab gets a Favorite window for quick directory n
 ### Files
 
 - `F9` / `F9 Favorite` opens the Favorite window with the fixed `Current project`, `User home` and `Root` (or `C:\` on Windows) entries followed by custom directories. `Shift+F9` adds the active pane's current directory, `Enter` (or a double click) navigates, `Del` removes a custom entry after confirmation, and `Esc` closes without navigating; the fixed entries cannot be removed. Custom entries are saved in `.andy-ide/files.json`.
-- `F3` preview shows `.svg` files as rasterized pictures with their own dimensions, preserved transparency and an `SVG` note, using the same quick-then-full image path.
 
 ### Tests
 
