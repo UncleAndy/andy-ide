@@ -44,7 +44,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     state.git.refresh_on_panel();
 
     let mut asked = None;
-    if !state.git.repositories.is_empty() {
+    if state.git.repositories.len() > 1 {
         let active = state.git.active_repository;
         let tabs = state.git.repositories.clone();
         ui.horizontal_wrapped(|ui| {
