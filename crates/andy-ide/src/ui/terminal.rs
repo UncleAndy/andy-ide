@@ -872,28 +872,32 @@ impl Terminal {
         let mut choose = None;
         let mut close = None;
         let mut open = false;
-        crate::ui::top_band(ui, header_height, |ui| {
+        crate::ui::tab_band(ui, header_height, PAPER, |ui| {
+            let mut here_rect = None;
             ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
                 for (index, pane) in self.panes.iter().enumerate() {
-                    let title = egui::RichText::new(tab_label(&pane.title, pane.view)).monospace();
                     let here = index == self.active;
-                    let title = if here { title.strong() } else { title };
-                    let mut tab = egui::Button::selectable(here, title);
+                    let (response, closed) = crate::ui::inner_tab(
+                        ui,
+                        header_height,
+                        here,
+                        &tab_label(&pane.title, pane.view),
+                        true,
+                        None,
+                        Some(("×", "close this session")),
+                    );
                     if here {
-                        tab = tab.fill(ui.visuals().selection.bg_fill);
+                        here_rect = Some(response.rect);
                     }
-                    if ui.add(tab).clicked() {
+                    if response.clicked() {
                         choose = Some(index);
                     }
-                    if ui
-                        .add(egui::Button::new("×").small().frame(false))
-                        .on_hover_text("close this session")
-                        .clicked()
-                    {
+                    if closed {
                         close = Some(index);
                     }
-                    ui.separator();
                 }
+                ui.add_space(4.0);
                 if ui
                     .add(egui::Button::new("+").small())
                     .on_hover_text("open another session")
@@ -902,8 +906,8 @@ impl Terminal {
                     open = true;
                 }
             });
+            here_rect
         });
-        ui.add_space(6.0);
         let mut switched = false;
         if let Some(index) = choose {
             self.active = index;

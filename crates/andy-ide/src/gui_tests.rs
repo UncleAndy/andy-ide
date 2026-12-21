@@ -7935,6 +7935,69 @@ mod the_settings {
     }
 
     #[test]
+    fn the_editor_tabs_stand_like_tabs_and_not_like_buttons_in_a_box() {
+        let mut gui = Gui::new(
+            &[("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")],
+            Some("a.rs"),
+        );
+        gui.app_mut().state.open_file(Path::new("b.rs"));
+        gui.settle();
+        assert_eq!(
+            gui.app().state.tabs.active(),
+            Some(1),
+            "the second file did not come to the front"
+        );
+        let path = gui.app().dock.find_tab(&Tab::Editor).unwrap();
+        let leaf = gui.app().dock.leaf(path.node_path()).unwrap();
+        let strip_top = leaf.viewport.top() + 6.0;
+        let visuals = crate::ui::theme::visuals(gui.app().state.config.theme);
+
+        let find = |gui: &Gui, label: &str| {
+            gui.harness
+                .query_all_by_label(label)
+                .map(|node| node.rect())
+                .find(|rect| leaf.viewport.contains(rect.center()))
+                .expect("a tab is not on screen")
+        };
+        let front = find(&gui, "b.rs");
+        let behind = find(&gui, "a.rs");
+        let fill_around = |gui: &Gui, colour: egui::Color32, at: egui::Pos2| {
+            gui.harness
+                .output()
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) if shape.fill == colour && shape.rect.contains(at) => {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+        };
+
+        // The tab in front is filled like the paper under it, the one behind stands in the tab
+        // colour: two different shapes, not one box with two buttons inside.
+        let paper = fill_around(&gui, visuals.extreme_bg_color, front.center())
+            .expect("the tab in front is not filled with the paper colour");
+        let tab_colour = fill_around(&gui, visuals.widgets.inactive.bg_fill, behind.center())
+            .expect("the tab behind is not filled with the tab colour");
+        // A tab is the row of the strip, not the width of its letters: "b.rs" is about 20 points
+        // of text, and the tab around it is the whole click.
+        assert!(
+            paper.width() > 40.0 && tab_colour.width() > 40.0,
+            "the tabs are the size of their text, not tabs: {paper:?} and {tab_colour:?}"
+        );
+        // A tab stands the whole height of the strip, from its top to the hairline.
+        assert!(
+            (paper.top() - strip_top).abs() < 1.5,
+            "the tab in front does not stand at the top of the strip: {paper:?} against {strip_top}"
+        );
+        assert!(
+            paper.left() >= behind.right(),
+            "the two tabs overlap: {paper:?} and {tab_colour:?}"
+        );
+    }
+
+    #[test]
     fn the_inner_tabs_block_takes_the_chosen_height_and_centres_its_tabs() {
         let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
         gui.settle();

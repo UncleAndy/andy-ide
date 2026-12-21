@@ -57,10 +57,14 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
         .map(|(index, tab)| (index, tab.clone()))
         .collect();
     if tabs.len() > 1 {
-        // Repository tabs use the same rounded band as terminal/editor tabs. The close button is
-        // part of each tab, while the repository itself remains persisted after closing.
-        super::top_band(ui, header_height, |ui| {
+        // Repository tabs stand in the same strip as the terminal's and the editor's tabs. The
+        // close button is part of each tab, while the repository itself remains persisted after
+        // closing.
+        let body = ui.visuals().panel_fill;
+        super::tab_band(ui, header_height, body, |ui| {
+            let mut here_rect = None;
             ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
                 for (index, tab) in &tabs {
                     let name = tab
                         .path
@@ -72,24 +76,29 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
                     } else {
                         name.to_owned()
                     };
-                    if ui
-                        .add(egui::Button::selectable(active == Some(*index), label))
-                        .on_hover_text(repository_tip(tab))
-                        .clicked()
-                    {
+                    let here = active == Some(*index);
+                    let (response, closed) = super::inner_tab(
+                        ui,
+                        header_height,
+                        here,
+                        &label,
+                        false,
+                        Some(&repository_tip(tab)),
+                        Some(("×", "Close this repository tab")),
+                    );
+                    if here {
+                        here_rect = Some(response.rect);
+                    }
+                    if response.clicked() {
                         asked = Some(Asked::SelectRepository(*index));
                     }
-                    if ui
-                        .add(egui::Button::new("×").small().frame(false))
-                        .on_hover_text("Close this repository tab")
-                        .clicked()
-                    {
+                    if closed {
                         asked = Some(Asked::RemoveRepository(*index));
                     }
                 }
             });
+            here_rect
         });
-        ui.add_space(6.0);
     }
 
     super::top_band(ui, header_height, |ui| {

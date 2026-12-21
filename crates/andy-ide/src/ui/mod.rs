@@ -66,6 +66,149 @@ pub(crate) fn top_band(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut 
     add_contents(&mut band);
 }
 
+/// The gap between a panel's own tab strip and the panel body under it.
+const TAB_BAND_GAP: f32 = 6.0;
+
+/// The strip of a panel's own tabs — the documents of the editor, the sessions of the terminal,
+/// the repositories of the Git panel — stands `height` points tall on a hairline, the way the
+/// dock's tabs stand on theirs, and leaves [`TAB_BAND_GAP`] below it for the panel's content.
+///
+/// `body` is the colour of the panel under the strip. `add_contents` draws the tabs and returns
+/// the rectangle of the tab in front, if there is one: the hairline under it is covered and the
+/// gap below it is filled with `body`, so the tab opens into the panel instead of standing as a
+/// button in a box.
+pub(crate) fn tab_band(
+    ui: &mut Ui,
+    height: f32,
+    body: egui::Color32,
+    add_contents: impl FnOnce(&mut Ui) -> Option<egui::Rect>,
+) {
+    let height = height.max(0.0);
+    let gap = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height + TAB_BAND_GAP),
+        egui::Sense::hover(),
+    );
+    ui.spacing_mut().item_spacing.y = gap;
+    let strip = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), height));
+    ui.painter().hline(
+        strip.x_range(),
+        strip.bottom() - 0.5,
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    let mut band = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(strip)
+            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+    );
+    band.set_clip_rect(strip);
+    if let Some(tab) = add_contents(&mut band) {
+        // The tab in front opens into the panel: no hairline under it, and the gap down to the
+        // body is the body's own colour.
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(tab.left() + 1.0, strip.bottom() - 1.5),
+                egui::pos2(tab.right() - 1.0, rect.bottom()),
+            ),
+            0.0,
+            body,
+        );
+    }
+}
+
+/// One tab of a panel's own strip, drawn the way the dock draws its tabs: rounded at the top and
+/// square where it meets the strip's hairline, outlined; the tab in front is filled with the paper
+/// colour and its text is strong, the others stand in the tab colour with their text dimmed, and
+/// the tab under the pointer lifts to the hover colour.
+///
+/// `close` is the glyph and the tooltip of the cross at the tab's right end, when the tab has
+/// one. Returns the response of the whole tab and whether its cross was pressed.
+pub(crate) fn inner_tab(
+    ui: &mut Ui,
+    height: f32,
+    selected: bool,
+    label: &str,
+    monospace: bool,
+    tip: Option<&str>,
+    close: Option<(&str, &str)>,
+) -> (egui::Response, bool) {
+    let visuals = ui.visuals().clone();
+    let text = if selected {
+        egui::RichText::new(label).strong()
+    } else {
+        egui::RichText::new(label).weak()
+    };
+    let text = if monospace { text.monospace() } else { text };
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let pad = 10.0;
+    let close_width = if close.is_some() { 18.0 } else { 0.0 };
+    let width = pad + galley.size().x + close_width + 4.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    // The tab is the button a screen reader names: the text inside it is painted, so the tab is
+    // one node with one name rather than a nameless rect beside a label.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let corners = egui::CornerRadius {
+        nw: 6,
+        ne: 6,
+        sw: 0,
+        se: 0,
+    };
+    let fill = if selected {
+        visuals.extreme_bg_color
+    } else if response.hovered() {
+        visuals.widgets.hovered.weak_bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    ui.painter().rect_filled(rect, corners, fill);
+    ui.painter().rect_stroke(
+        rect,
+        corners,
+        visuals.widgets.noninteractive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    if selected {
+        // The tab in front has no bottom outline: it is the panel under it.
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 1.0,
+            egui::Stroke::new(2.0, fill),
+        );
+    }
+    let text_pos = egui::pos2(rect.left() + pad, rect.center().y - galley.size().y * 0.5);
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .galley(text_pos, galley, ui.visuals().text_color());
+    // The cross is a child of the row, not a scope of it: a scope would move the row's cursor back
+    // to where its own rect ends, and the next tab would stand on this one.
+    let mut closed = false;
+    if let Some((glyph, close_tip)) = close {
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 4.0 - close_width * 0.5, rect.center().y),
+            egui::vec2(close_width, rect.height().min(18.0)),
+        );
+        let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect).layout(
+            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+        ));
+        close_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        closed = close_ui
+            .add(egui::Button::new(glyph).small().frame(false))
+            .on_hover_text(close_tip)
+            .clicked();
+    }
+    let response = match tip {
+        Some(tip) => response.on_hover_text(tip),
+        None => response,
+    };
+    (response, closed)
+}
+
 use egui::{Id, Ui, WidgetText};
 use egui_stack::TabViewer;
 

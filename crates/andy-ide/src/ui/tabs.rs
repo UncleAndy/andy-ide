@@ -40,13 +40,16 @@ pub fn strip(ui: &mut Ui, state: &mut AppState) {
     let mut activate = None;
     let mut close = None;
 
-    crate::ui::top_band(ui, header_height, |ui| {
+    let paper = ui.visuals().extreme_bg_color;
+    crate::ui::tab_band(ui, header_height, paper, |ui| {
+        let mut here_rect = None;
         ui.horizontal_centered(|ui| {
             egui::ScrollArea::horizontal()
                 .id_salt("tab_strip")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
                         for (index, name, dirty) in &entries {
                             let title = if *dirty {
                                 format!("{name} •")
@@ -54,32 +57,33 @@ pub fn strip(ui: &mut Ui, state: &mut AppState) {
                                 name.clone()
                             };
                             let here = active == Some(*index);
-                            let label = if here {
-                                egui::RichText::new(title).strong()
-                            } else {
-                                egui::RichText::new(title)
-                            };
-                            let mut tab = egui::Button::selectable(here, label);
+                            let (response, closed) = crate::ui::inner_tab(
+                                ui,
+                                header_height,
+                                here,
+                                &title,
+                                false,
+                                Some(&tips[*index]),
+                                Some(("x", "close")),
+                            );
                             if here {
-                                tab = tab.fill(ui.visuals().selection.bg_fill);
+                                here_rect = Some(response.rect);
                             }
-                            let response = ui.add(tab).on_hover_text(&tips[*index]);
                             if response.clicked() {
                                 activate = Some(*index);
                             }
                             if response.middle_clicked() {
                                 close = Some(*index);
                             }
-                            if ui.small_button("x").on_hover_text("close").clicked() {
+                            if closed {
                                 close = Some(*index);
                             }
-                            ui.add_space(2.0);
                         }
                     });
                 });
         });
+        here_rect
     });
-    ui.add_space(6.0);
 
     if let Some(index) = activate {
         // Arriving at a tab is arriving at the caret.
