@@ -218,16 +218,24 @@ pub fn merge_saved(
 ) -> Vec<RepositoryDescriptor> {
     let mut merged = Vec::with_capacity(saved.len() + discovered.len());
     let mut seen = BTreeSet::new();
+    let discovered = discovered
+        .into_iter()
+        .map(|entry| (entry.path.clone(), entry))
+        .collect::<std::collections::BTreeMap<_, _>>();
     for mut entry in saved {
-        if !entry.path.exists() {
+        if let Some(found) = discovered.get(&entry.path) {
+            let manually_added = entry.manually_added;
+            entry = found.clone();
+            entry.manually_added = manually_added;
+        } else if !entry.path.exists() {
             entry.unavailable = true;
         }
         if seen.insert(entry.path.clone()) {
             merged.push(entry);
         }
     }
-    for entry in discovered {
-        if seen.insert(entry.path.clone()) {
+    for (path, entry) in discovered {
+        if seen.insert(path) {
             merged.push(entry);
         }
     }
@@ -373,6 +381,32 @@ mod tests {
             "found: {found:?}"
         );
         assert!(!descriptor.unavailable);
+    }
+
+    #[test]
+    fn merge_refreshes_a_saved_entry_when_rescan_finds_it_again() {
+        let path = PathBuf::from("/project/recovered");
+        let saved = vec![RepositoryDescriptor {
+            path: path.clone(),
+            kind: RepositoryKind::Repository,
+            parent: None,
+            unavailable: true,
+            manually_added: false,
+        }];
+        let discovered = vec![RepositoryDescriptor {
+            path,
+            kind: RepositoryKind::Submodule,
+            parent: Some(PathBuf::from("/project")),
+            unavailable: false,
+            manually_added: false,
+        }];
+
+        let merged = merge_saved(saved, discovered);
+
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].kind, RepositoryKind::Submodule);
+        assert_eq!(merged[0].parent, Some(PathBuf::from("/project")));
+        assert!(!merged[0].unavailable);
     }
 
     #[test]
