@@ -107,6 +107,37 @@ impl FolderDialog {
     }
 }
 
+/// One row of the folder list: the whole width of the dialog is the row, and the row under the
+/// pointer is marked, so a folder is picked by its line rather than by its letters.
+fn folder_row(ui: &mut egui::Ui, text: &str, tip: Option<String>) -> bool {
+    let height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    let room = rect.shrink2(egui::vec2(6.0, 0.0));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(room)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            // Not selectable: a label that takes the pointer for text selection would swallow the
+            // click the row is for.
+            ui.add(egui::Label::new(text).selectable(false));
+        },
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = match tip {
+        Some(tip) => response.on_hover_text(tip),
+        None => response,
+    };
+    response.clicked()
+}
+
 /// Draws the dialog, if it is open; a choice is left for the frame that holds the panels.
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
     if !state.folder.open {
@@ -142,22 +173,15 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                         .current
                         .as_ref()
                         .is_some_and(|path| path.parent().is_some())
-                        && folder_button(ui, "..", ButtonVariant::Ghost)
+                        && folder_row(ui, "..", None)
                     {
                         up = true;
                     }
                     for entry in &state.folder.entries {
                         // A single click walks into a directory: a folder has nothing to say for
                         // itself, and asking for a second click would ask for nothing.
-                        if ui
-                            .add(
-                                Button::new(format!("{}/", display_name(entry)))
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Xs),
-                            )
-                            .on_hover_text(entry.display().to_string())
-                            .clicked()
-                        {
+                        let tip = entry.display().to_string();
+                        if folder_row(ui, &format!("{}/", display_name(entry)), Some(tip)) {
                             into = Some(entry.clone());
                         }
                     }

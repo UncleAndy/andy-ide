@@ -9324,6 +9324,72 @@ mod opening_a_project {
     }
 
     #[test]
+    fn a_row_of_the_folder_dialog_is_the_whole_width_and_marks_the_pointer() {
+        // A folder is picked by its line, not by its letters: the row under the pointer is
+        // marked, and the whole width of the dialog answers the click.
+        let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
+        let here = gui
+            .app()
+            .state
+            .project
+            .as_ref()
+            .unwrap()
+            .root()
+            .to_path_buf();
+        let inner = folder_inside(&here);
+
+        gui.harness.get_by_label("File").click();
+        gui.settle();
+        gui.harness.get_by_label("Open folder\u{2026}").click();
+        gui.settle();
+
+        let row = gui.harness.get_by_label("inner/");
+        let label = row.rect();
+        row.hover();
+        gui.settle();
+        let visuals = crate::ui::theme::visuals(gui.app().state.config.theme);
+        let marked = gui
+            .harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape)
+                    if shape.fill == visuals.widgets.hovered.weak_bg_fill
+                        && shape.rect.contains(label.center()) =>
+                {
+                    Some(shape.rect)
+                }
+                _ => None,
+            })
+            .expect("the row under the pointer is not marked");
+        assert!(
+            marked.width() > 300.0 && marked.left() <= label.left(),
+            "the mark of the row is not the width of the dialog: {marked:?} around {label:?}"
+        );
+
+        // A click far to the right of the text is still a click on the row.
+        let at = egui::pos2(marked.right() - 10.0, marked.center().y);
+        gui.harness.hover_at(at);
+        gui.harness.step();
+        for pressed in [true, false] {
+            gui.harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            gui.harness.step();
+        }
+        gui.settle();
+        assert_eq!(
+            gui.app().state.folder.current.as_deref(),
+            Some(inner.as_path()),
+            "a click on the row far from its text did not walk into the folder"
+        );
+    }
+
+    #[test]
     fn the_folder_dialog_walks_back_up_and_says_what_it_is_looking_at() {
         let mut gui = Gui::new(&[("a.rs", "fn a() {}\n")], Some("a.rs"));
         let here = gui
