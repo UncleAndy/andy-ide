@@ -1954,16 +1954,21 @@ impl AppState {
             state
                 .git_repositories
                 .iter()
-                .map(|entry| ide_git::discovery::RepositoryDescriptor {
-                    path: entry.path.clone(),
-                    kind: match entry.kind.as_str() {
-                        "submodule" => ide_git::discovery::RepositoryKind::Submodule,
-                        "worktree" => ide_git::discovery::RepositoryKind::Worktree,
-                        _ => ide_git::discovery::RepositoryKind::Repository,
-                    },
-                    parent: entry.parent.clone(),
-                    unavailable: !entry.path.is_dir(),
-                    manually_added: entry.manually_added,
+                .map(|entry| {
+                    (
+                        ide_git::discovery::RepositoryDescriptor {
+                            path: entry.path.clone(),
+                            kind: match entry.kind.as_str() {
+                                "submodule" => ide_git::discovery::RepositoryKind::Submodule,
+                                "worktree" => ide_git::discovery::RepositoryKind::Worktree,
+                                _ => ide_git::discovery::RepositoryKind::Repository,
+                            },
+                            parent: entry.parent.clone(),
+                            unavailable: !entry.path.is_dir(),
+                            manually_added: entry.manually_added,
+                        },
+                        entry.open,
+                    )
                 })
                 .collect(),
         );
@@ -2263,9 +2268,9 @@ impl AppState {
                 .map(|ids| ids.iter().cloned().collect()),
             git_repositories: self
                 .git
-                .repository_descriptors()
+                .repository_descriptors_with_open()
                 .into_iter()
-                .map(|entry| ide_core::GitRepositoryState {
+                .map(|(entry, open)| ide_core::GitRepositoryState {
                     path: entry.path,
                     kind: match entry.kind {
                         ide_git::discovery::RepositoryKind::Submodule => "submodule".to_owned(),
@@ -2274,6 +2279,7 @@ impl AppState {
                     },
                     parent: entry.parent,
                     manually_added: entry.manually_added,
+                    open,
                 })
                 .collect(),
             contexts: self

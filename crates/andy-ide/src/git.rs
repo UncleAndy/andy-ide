@@ -80,6 +80,8 @@ pub struct GitRepositoryTab {
     pub parent: Option<PathBuf>,
     pub unavailable: bool,
     pub manually_added: bool,
+    /// Whether this repository is currently shown as a Git tab.
+    pub open: bool,
 }
 
 impl From<RepositoryDescriptor> for GitRepositoryTab {
@@ -90,6 +92,7 @@ impl From<RepositoryDescriptor> for GitRepositoryTab {
             parent: descriptor.parent,
             unavailable: descriptor.unavailable,
             manually_added: descriptor.manually_added,
+            open: true,
         }
     }
 }
@@ -175,6 +178,8 @@ pub struct GitState {
     panel_was_visible: bool,
     /// Whether the panel has been drawn in the current frame.
     panel_seen: bool,
+    /// The last open tab was closed; the application removes the Git panel this frame.
+    close_panel_requested: bool,
 }
 
 impl GitState {
@@ -198,8 +203,10 @@ impl GitState {
             {
                 self.repositories = found.into_iter().map(GitRepositoryTab::from).collect();
             }
-            if self.active_repository.is_none() && !self.repositories.is_empty() {
-                self.active_repository = Some(0);
+            if self.active_repository.is_none()
+                && let Some(index) = self.repositories.iter().position(|tab| tab.open)
+            {
+                self.active_repository = Some(index);
             }
         } else {
             self.repositories.clear();
@@ -232,22 +239,61 @@ impl GitState {
     }
 
     /// Restores the saved repository tabs for a project before the first panel frame.
-    pub fn restore_repositories(&mut self, saved: Vec<RepositoryDescriptor>) {
-        self.repositories = saved.into_iter().map(GitRepositoryTab::from).collect();
-        self.active_repository = (!self.repositories.is_empty()).then_some(0);
+    pub fn restore_repositories(&mut self, saved: Vec<(RepositoryDescriptor, bool)>) {
+        self.repositories = saved
+            .into_iter()
+            .map(|(descriptor, open)| GitRepositoryTab {
+                open,
+                ..descriptor.into()
+            })
+            .collect();
+        self.active_repository = self.repositories.iter().position(|tab| tab.open);
+    }
+
+    /// Reopens the saved tabs when the Git panel is shown after all tabs were closed.
+    /// An empty saved list means this is the first opening, so discover repositories once.
+    pub fn ensure_open_repository_tabs(&mut self) {
+        if self.repositories.is_empty()
+            && let Some(root) = self.root.as_deref()
+            && let Ok(found) = ide_git::discovery::scan(root)
+        {
+            self.repositories = found.into_iter().map(GitRepositoryTab::from).collect();
+        }
+        if self.repositories.iter().all(|tab| !tab.open) {
+            for tab in &mut self.repositories {
+                tab.open = true;
+            }
+        }
+        if self.active_repository.is_none()
+            && let Some(index) = self.repositories.iter().position(|tab| tab.open)
+        {
+            self.select_repository(index);
+        }
     }
 
     /// Re-scans the project and merges newly found repositories into the saved tabs.
     pub fn rescan_repositories(&mut self, root: &Path) -> Result<(), String> {
         let discovered = ide_git::discovery::scan(root).map_err(|error| error.to_string())?;
         let saved = self.repository_descriptors();
+        let open_paths = self
+            .repositories
+            .iter()
+            .filter(|tab| tab.open)
+            .map(|tab| tab.path.clone())
+            .collect::<std::collections::BTreeSet<_>>();
         let active_path = self
             .active_repository
             .and_then(|index| self.repositories.get(index))
             .map(|tab| tab.path.clone());
         self.repositories = ide_git::discovery::merge_saved(saved, discovered)
             .into_iter()
-            .map(GitRepositoryTab::from)
+            .map(|descriptor| {
+                let open = open_paths.contains(&descriptor.path);
+                GitRepositoryTab {
+                    open,
+                    ..descriptor.into()
+                }
+            })
             .collect();
         self.active_repository = active_path
             .and_then(|path| self.repositories.iter().position(|tab| tab.path == path))
@@ -265,6 +311,7 @@ impl GitState {
             .root()
             .ok_or_else(|| "repository has no worktree".to_owned())?;
         if let Some(index) = self.repositories.iter().position(|tab| tab.path == path) {
+            self.repositories[index].open = true;
             self.select_repository(index);
             return Ok(());
         }
@@ -274,27 +321,36 @@ impl GitState {
             parent: None,
             unavailable: false,
             manually_added: true,
+            open: true,
         });
         self.select_repository(self.repositories.len() - 1);
         Ok(())
     }
 
-    /// Removes a repository tab, keeping at least one tab when possible.
+    /// Closes a repository tab without forgetting it from the saved project list.
     pub fn remove_repository(&mut self, index: usize) {
-        if index >= self.repositories.len() {
+        let Some(tab) = self.repositories.get_mut(index) else {
             return;
-        }
-        self.repositories.remove(index);
-        self.active_repository = if self.repositories.is_empty() {
-            None
-        } else {
-            Some(index.min(self.repositories.len() - 1))
         };
-        if let Some(index) = self.active_repository {
-            self.select_repository(index);
+        tab.open = false;
+        if self.active_repository == Some(index) {
+            self.active_repository = None;
+        }
+        if let Some(next) = self.repositories.iter().position(|tab| tab.open) {
+            self.select_repository(next);
         } else {
             self.repo = None;
+            self.changes.clear();
+            self.commits.clear();
+            self.refresh_job = None;
+            self.refresh_requested = false;
+            self.close_panel_requested = true;
         }
+    }
+
+    /// Takes the request raised when closing the last visible repository tab.
+    pub fn take_close_panel_request(&mut self) -> bool {
+        std::mem::take(&mut self.close_panel_requested)
     }
 
     /// Returns the saved tab descriptors in display order.
@@ -305,11 +361,22 @@ impl GitState {
             .collect()
     }
 
+    /// Returns saved descriptors together with whether each tab is open.
+    pub fn repository_descriptors_with_open(&self) -> Vec<(RepositoryDescriptor, bool)> {
+        self.repositories
+            .iter()
+            .map(|tab| (tab.descriptor(), tab.open))
+            .collect()
+    }
+
     /// Switches the active Git tab and opens that exact repository root.
     pub fn select_repository(&mut self, index: usize) {
         let Some(tab) = self.repositories.get(index).cloned() else {
             return;
         };
+        if !tab.open {
+            return;
+        }
         self.active_repository = Some(index);
         self.repo = if tab.unavailable {
             None
@@ -322,6 +389,8 @@ impl GitState {
             .is_some_and(|repo| !repo.remotes().is_empty());
         self.refresh_job = None;
         self.refresh_requested = true;
+        self.panel_seen = false;
+        self.panel_was_visible = false;
         self.changes.clear();
         self.commits.clear();
         self.selected = None;
@@ -359,6 +428,7 @@ impl GitState {
 
     /// Refreshes once when the Git panel becomes visible in this frame, off the UI thread.
     pub fn refresh_on_panel(&mut self) {
+        self.ensure_open_repository_tabs();
         self.poll();
         if !self.panel_seen {
             if !self.panel_was_visible {
@@ -817,5 +887,53 @@ impl GitState {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unavailable_tab(path: &str) -> GitRepositoryTab {
+        GitRepositoryTab {
+            path: PathBuf::from(path),
+            kind: RepositoryKind::Repository,
+            parent: None,
+            unavailable: true,
+            manually_added: false,
+            open: true,
+        }
+    }
+
+    #[test]
+    fn close_last_repository_keeps_tab_and_requests_panel_close() {
+        let mut state = GitState {
+            repositories: vec![unavailable_tab("/tmp/repository")],
+            active_repository: Some(0),
+            ..GitState::default()
+        };
+
+        state.remove_repository(0);
+
+        assert_eq!(state.repositories.len(), 1);
+        assert!(!state.repositories[0].open);
+        assert_eq!(state.active_repository, None);
+        assert!(state.take_close_panel_request());
+    }
+
+    #[test]
+    fn opening_again_reopens_saved_repository_tabs() {
+        let mut state = GitState {
+            repositories: vec![GitRepositoryTab {
+                open: false,
+                ..unavailable_tab("/tmp/repository")
+            }],
+            ..GitState::default()
+        };
+
+        state.ensure_open_repository_tabs();
+
+        assert!(state.repositories[0].open);
+        assert_eq!(state.active_repository, Some(0));
     }
 }

@@ -471,6 +471,9 @@ impl App {
                 .show_inside(ui, &mut viewer);
         });
         self.state.git.finish_frame();
+        if self.state.git.take_close_panel_request() {
+            hide_panel(&mut self.dock, &mut self.state, Tab::Git);
+        }
 
         // A picture the agent sent is meant to be seen, and clicked (A3): the panel it stands in
         // is given the room a capped thumbnail needs.

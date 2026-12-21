@@ -38,6 +38,13 @@ pub struct GitRepositoryState {
     /// Whether the repository was added explicitly rather than discovered.
     #[serde(default)]
     pub manually_added: bool,
+    /// Whether the tab was open when the workspace was saved.
+    #[serde(default = "default_true")]
+    pub open: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// What the IDE remembers between runs.
@@ -201,6 +208,7 @@ mod tests {
                 kind: "submodule".to_owned(),
                 parent: Some(PathBuf::from(".")),
                 manually_added: false,
+                open: true,
             }],
             ..WorkspaceState::default()
         };

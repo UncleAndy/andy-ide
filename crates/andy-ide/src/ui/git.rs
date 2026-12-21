@@ -44,66 +44,83 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     state.git.refresh_on_panel();
 
     let mut asked = None;
-    if state.git.repositories.len() > 1 {
-        let active = state.git.active_repository;
-        let tabs = state.git.repositories.clone();
-        ui.horizontal_wrapped(|ui| {
-            for (index, tab) in tabs.iter().enumerate() {
-                let name = tab
-                    .path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_else(|| tab.path.to_str().unwrap_or("repository"));
-                let label = if tab.unavailable {
-                    format!("{name} (unavailable)")
-                } else {
-                    name.to_owned()
-                };
-                if ui
-                    .selectable_label(active == Some(index), label)
-                    .on_hover_text(tab.path.display().to_string())
-                    .clicked()
-                {
-                    asked = Some(Asked::SelectRepository(index));
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui.small_button("Rescan").clicked() {
-                asked = Some(Asked::RescanRepositories);
-            }
-            ui.add(
-                egui::TextEdit::singleline(&mut state.git.add_repository_path)
-                    .hint_text("Repository path")
-                    .desired_width(180.0),
-            );
-            if ui.small_button("Add").clicked()
-                || (ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    && !state.git.add_repository_path.trim().is_empty())
-            {
-                asked = Some(Asked::AddRepository);
-            }
-            if let Some(index) = active
-                && ui.small_button("Remove").clicked()
-            {
-                asked = Some(Asked::RemoveRepository(index));
-            }
-        });
-        if let Some(index) = active.and_then(|index| tabs.get(index)) {
-            let mut breadcrumb = index.path.display().to_string();
-            if let Some(parent) = &index.parent {
-                breadcrumb.push_str("  ·  parent: ");
-                breadcrumb.push_str(&parent.display().to_string());
-            }
-            ui.weak(breadcrumb);
-        }
-    }
+    let open_count = state.git.repositories.iter().filter(|tab| tab.open).count();
     let header_height = f32::from(
         state
             .config
             .header_height
             .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
     );
+
+    // These controls operate on the project's repository set, not on the repository in front.
+    // Keeping them above the repository strip leaves the tab body focused on one repository.
+    if open_count > 1 {
+        super::top_band(ui, header_height, |ui| {
+            ui.horizontal_centered(|ui| {
+                if ui.small_button("Rescan").clicked() {
+                    asked = Some(Asked::RescanRepositories);
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.git.add_repository_path)
+                        .hint_text("Repository path")
+                        .desired_width(180.0),
+                );
+                if ui.small_button("Add").clicked()
+                    || (ui.input(|input| input.key_pressed(egui::Key::Enter))
+                        && !state.git.add_repository_path.trim().is_empty())
+                {
+                    asked = Some(Asked::AddRepository);
+                }
+            });
+        });
+        ui.add_space(6.0);
+    }
+
+    let active = state.git.active_repository;
+    let tabs: Vec<(usize, crate::git::GitRepositoryTab)> = state
+        .git
+        .repositories
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| tab.open)
+        .map(|(index, tab)| (index, tab.clone()))
+        .collect();
+    if tabs.len() > 1 {
+        // Repository tabs use the same rounded band as terminal/editor tabs. The close button is
+        // part of each tab, while the repository itself remains persisted after closing.
+        super::top_band(ui, header_height, |ui| {
+            ui.horizontal_centered(|ui| {
+                for (index, tab) in &tabs {
+                    let name = tab
+                        .path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or_else(|| tab.path.to_str().unwrap_or("repository"));
+                    let label = if tab.unavailable {
+                        format!("{name} (unavailable)")
+                    } else {
+                        name.to_owned()
+                    };
+                    if ui
+                        .add(egui::Button::selectable(active == Some(*index), label))
+                        .on_hover_text(repository_tip(tab))
+                        .clicked()
+                    {
+                        asked = Some(Asked::SelectRepository(*index));
+                    }
+                    if ui
+                        .add(egui::Button::new("×").small().frame(false))
+                        .on_hover_text("Close this repository tab")
+                        .clicked()
+                    {
+                        asked = Some(Asked::RemoveRepository(*index));
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
+    }
+
     super::top_band(ui, header_height, |ui| {
         ui.horizontal_centered(|ui| {
             branch_menu(ui, state, &mut asked);
@@ -137,6 +154,14 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     remote_buttons(ui, state);
                 });
+            }
+            if tabs.len() == 1
+                && ui
+                    .add(egui::Button::new("×").small().frame(false))
+                    .on_hover_text("Close this repository tab")
+                    .clicked()
+            {
+                asked = Some(Asked::RemoveRepository(tabs[0].0));
             }
         });
     });
@@ -172,6 +197,15 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
         changes(ui, state);
     }
     apply(state, asked);
+}
+
+fn repository_tip(tab: &crate::git::GitRepositoryTab) -> String {
+    let mut tip = tab.path.display().to_string();
+    if let Some(parent) = &tab.parent {
+        tip.push_str("  ·  parent: ");
+        tip.push_str(&parent.display().to_string());
+    }
+    tip
 }
 
 /// The changes of the repository: the two halves of `git status`, the commit field, and the
