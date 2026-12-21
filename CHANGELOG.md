@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] — 2026-12-21
+
+A feature release: the Git panel keeps several repositories of one project in their own tabs, the tabs inside the panels are drawn as tabs, the Files preview shows SVG files, and the folder dialog's rows span its width.
+
+### Git
+
+- One tab per repository — nested repositories, Git submodules and linked worktrees — with the tab order kept in `.andy-ide/workspace.json`. The first project open scans once; `Rescan repositories` and `Add repository…` (the window's folder dialog) sit in the `Git` tab's context menu.
+- Closing a tab keeps it saved; closing the last tab hides the Git panel and reopening restores the saved tabs. Selecting a tab reloads that repository's Changes and History, each tab opens its exact worktree root, and the tab tooltip names the path and the parent repository.
+
+### Panels
+
+- Editor document tabs, terminal session tabs and Git repository tabs stand on a hairline as tabs: rounded top corners, square bottom, outlined, the tab in front filled with the paper colour and strong text, the others in the tab colour with dimmed text, the tab under the pointer lifted to the hover colour; a tab's close `×` sits inside the tab.
+
+### Files
+
+- SVG files are previewed as pictures (`resvg`, text and embedded raster images included, two passes like other images, `SVG` note).
+
+### Folder dialog
+
+- Rows span the whole width of the window and the row under the pointer is marked.
+
+### Tests
+
+- New unit and GUI checks cover repository discovery and tabs, the `Git` tab menu commands and the folder dialog's rows, the editor tabs' look, and SVG rasterization and preview.
+
 ## [0.6.1] — 2026-12-20
 
 A follow-up to 0.6.0: the Files tab gets a Favorite window for quick directory navigation.
