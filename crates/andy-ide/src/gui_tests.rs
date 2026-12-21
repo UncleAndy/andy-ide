@@ -6981,6 +6981,421 @@ mod the_git_panel {
             "the changed file is not on screen"
         );
     }
+
+    /// The cross of the only repository tab is in the corner of the panel's row, and closing it
+    /// puts the panel away without forgetting the repository: the next opening brings it back.
+    #[test]
+    fn closing_the_only_repository_tab_hides_the_panel_and_reopening_brings_it_back() {
+        let project = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        git(project.path(), &["init", "-q", "-b", "main"]);
+        // A remote fills the row's corner, which is where the cross has to stand as well.
+        git(
+            project.path(),
+            &["remote", "add", "origin", "/nowhere/remote.git"],
+        );
+        let mut gui = Gui {
+            harness: window(
+                project.path(),
+                config.path(),
+                &[("a.txt", "one\n")],
+                Some("a.txt"),
+            ),
+            _project: project,
+            _config: Some(config),
+        };
+        commit_all(gui._project.path(), "first");
+        gui.settle();
+        show_panel(&mut gui);
+        assert!(
+            gui.app().state.git.has_remote,
+            "the panel did not see the remote, so the corner of the row is not the one checked"
+        );
+
+        let tab = gui.app().dock.find_tab(&Tab::Git).expect("the Git panel");
+        let viewport = gui
+            .app()
+            .dock
+            .leaf(tab.node_path())
+            .expect("the Git leaf")
+            .viewport;
+        let close = gui
+            .harness
+            .query_all_by_label("×")
+            .find(|node| viewport.contains(node.rect().center()))
+            .expect("the close button of the only repository tab is not on the panel");
+        let rect = close.rect();
+        // The band is drawn inside the leaf with eight points on either side: a cross that
+        // stands past that edge is clipped away and cannot be seen or pressed.
+        let band = viewport.shrink(8.0);
+        assert!(
+            rect.width() > 0.0 && rect.height() > 0.0 && band.contains_rect(rect),
+            "the close button is not inside the band: {rect:?} in {band:?}"
+        );
+        close.click();
+        gui.settle();
+        gui.settle();
+
+        assert!(
+            gui.app().dock.find_tab(&Tab::Git).is_none(),
+            "closing the only repository tab did not put the Git panel away"
+        );
+        assert!(
+            gui.app().state.git.repositories.iter().all(|tab| !tab.open),
+            "the closed repository was forgotten instead of being kept saved"
+        );
+
+        // The panel comes back from the menu it was put away from (the terminal tab that takes
+        // the front of that strip when Git leaves holds the keyboard, as it always does).
+        gui.harness.get_by_label("Panels").click();
+        gui.settle();
+        gui.harness.get_by_label("Git\tAlt+9").click();
+        gui.settle();
+        gui.harness.key_press(egui::Key::Escape);
+        gui.settle();
+        gui.settle();
+        assert!(
+            gui.app().dock.find_tab(&Tab::Git).is_some(),
+            "the Git panel did not come back: hidden {:?}, tabs {:?}",
+            gui.app().state.hidden,
+            gui.app()
+                .dock
+                .iter_all_tabs()
+                .map(|(_, tab)| *tab)
+                .collect::<Vec<_>>(),
+        );
+        assert!(
+            gui.app().state.git.repositories.len() == 1 && gui.app().state.git.repositories[0].open,
+            "the saved repository tab did not come back with the panel"
+        );
+        assert!(
+            gui.app().state.git.active_repository.is_some(),
+            "the restored repository tab is not the one in front"
+        );
+    }
+
+    /// Selecting another repository tab reads that repository's own commits: History is the
+    /// tab body, so it must show the history of the repository in front.
+    #[test]
+    fn switching_repository_tabs_reads_that_repositorys_history() {
+        let project = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        git(project.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(project.path().join("a.txt"), "one\ntwo\n").unwrap();
+        commit_all(project.path(), "root commit");
+        let nested = project.path().join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q", "-b", "main"]);
+        std::fs::write(nested.join("n.txt"), "nested\n").unwrap();
+        commit_all(&nested, "nested commit");
+        let mut gui = Gui {
+            harness: window(
+                project.path(),
+                config.path(),
+                &[("a.txt", "one\n")],
+                Some("a.txt"),
+            ),
+            _project: project,
+            _config: Some(config),
+        };
+        gui.settle();
+
+        show_panel(&mut gui);
+        assert_eq!(
+            gui.app().state.git.repositories.len(),
+            2,
+            "the first opening did not discover the nested repository"
+        );
+        assert_eq!(gui.app().state.git.active_repository, Some(0));
+        gui.harness.get_by_label("History").click();
+        gui.settle();
+        gui.settle();
+        let root_commits: Vec<String> = gui
+            .app()
+            .state
+            .git
+            .commits
+            .iter()
+            .map(|commit| commit.summary.clone())
+            .collect();
+        assert_eq!(
+            root_commits,
+            vec!["root commit".to_owned()],
+            "the root repository's history is not shown: {root_commits:?}"
+        );
+
+        use egui_kittest::kittest::NodeT as _;
+        let nested_tab = gui
+            .harness
+            .query_all_by_label("nested")
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Button)
+            .expect("the tab of the nested repository");
+        nested_tab.click();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        gui.settle();
+        while gui.app().state.git.is_refreshing() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the switched repository's read did not finish"
+            );
+            gui.settle();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        gui.settle();
+        assert_eq!(gui.app().state.git.active_repository, Some(1));
+        let nested_commits: Vec<String> = gui
+            .app()
+            .state
+            .git
+            .commits
+            .iter()
+            .map(|commit| commit.summary.clone())
+            .collect();
+        assert_eq!(
+            nested_commits,
+            vec!["nested commit".to_owned()],
+            "the History of the selected repository was not read: {nested_commits:?}"
+        );
+        assert!(
+            gui.harness
+                .query_all_by_label_contains("nested commit")
+                .next()
+                .is_some(),
+            "the commits of the selected repository are not on screen"
+        );
+    }
+
+    /// Closing a repository tab behind the one in front leaves the panel on the same repository.
+    #[test]
+    fn closing_a_repository_tab_behind_the_one_in_front_keeps_the_one_in_front() {
+        let project = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        git(project.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(project.path().join("a.txt"), "one\n").unwrap();
+        commit_all(project.path(), "root commit");
+        for name in ["alpha", "beta"] {
+            let dir = project.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            std::fs::write(dir.join("f.txt"), format!("{name}\n")).unwrap();
+            commit_all(&dir, &format!("{name} commit"));
+        }
+        let mut gui = Gui {
+            harness: window(
+                project.path(),
+                config.path(),
+                &[("a.txt", "one\n")],
+                Some("a.txt"),
+            ),
+            _project: project,
+            _config: Some(config),
+        };
+        gui.settle();
+        show_panel(&mut gui);
+        assert_eq!(
+            gui.app().state.git.repositories.len(),
+            3,
+            "the scan did not find both nested repositories"
+        );
+
+        use egui_kittest::kittest::NodeT as _;
+        let beta_tab = gui
+            .harness
+            .query_all_by_label("beta")
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Button)
+            .expect("the tab of the beta repository");
+        beta_tab.click();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        gui.settle();
+        while gui.app().state.git.is_refreshing() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the switched repository's read did not finish"
+            );
+            gui.settle();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let active = gui
+            .app()
+            .state
+            .git
+            .active_repository
+            .expect("a repository in front");
+        assert_eq!(
+            gui.app().state.git.repositories[active]
+                .path
+                .file_name()
+                .and_then(|name| name.to_str()),
+            Some("beta"),
+            "the tab that was clicked is not the repository in front"
+        );
+        let alpha = gui
+            .app()
+            .state
+            .git
+            .repositories
+            .iter()
+            .position(|tab| tab.path.file_name().and_then(|name| name.to_str()) == Some("alpha"))
+            .expect("the alpha repository");
+
+        let tab = gui.app().dock.find_tab(&Tab::Git).expect("the Git panel");
+        let viewport = gui
+            .app()
+            .dock
+            .leaf(tab.node_path())
+            .expect("the Git leaf")
+            .viewport;
+        let cross = gui
+            .harness
+            .query_all_by_label("×")
+            .filter(|node| viewport.contains(node.rect().center()))
+            .nth(alpha)
+            .expect("the cross of the alpha tab");
+        cross.click();
+        gui.settle();
+        gui.settle();
+
+        assert!(
+            !gui.app().state.git.repositories[alpha].open,
+            "the tab behind did not close"
+        );
+        assert_eq!(
+            gui.app().state.git.active_repository,
+            Some(active),
+            "closing a tab behind the one in front moved the panel to another repository"
+        );
+        assert_eq!(
+            gui.app().state.git.repositories[active]
+                .path
+                .file_name()
+                .and_then(|name| name.to_str()),
+            Some("beta"),
+            "the repository in front changed when a tab behind it closed"
+        );
+    }
+
+    /// Right-clicks the dock's Git tab: its menu carries the commands of the project's set of
+    /// repositories.
+    fn open_git_tab_menu(gui: &mut Gui) {
+        let tab = gui
+            .harness
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Git");
+        let at = tab.rect().center();
+        gui.harness.hover_at(at);
+        gui.harness.step();
+        for pressed in [true, false] {
+            gui.harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            gui.harness.step();
+        }
+        gui.settle();
+    }
+
+    #[test]
+    fn the_git_tabs_menu_rescans_and_adds_a_repository_by_path() {
+        let mut gui = managed(&[("a.txt", "one\n")], Some("a.txt"));
+        show_panel(&mut gui);
+        assert!(
+            gui.harness.query_by_label("Rescan").is_none()
+                && gui.harness.query_by_label("Repository path").is_none(),
+            "the strip of project commands is still on the Git panel"
+        );
+
+        // A repository outside the project is added by its path.
+        let outside = tempfile::tempdir().unwrap();
+        git(outside.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(outside.path().join("o.txt"), "outside\n").unwrap();
+        commit_all(outside.path(), "outside commit");
+
+        open_git_tab_menu(&mut gui);
+        gui.harness.get_by_label("Add repository by path…").click();
+        gui.settle();
+        gui.settle();
+        let field = gui
+            .harness
+            .query_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|node| node.is_focused())
+            .expect("the dialog's field did not take the keyboard");
+        let path = outside.path().to_str().unwrap().to_owned();
+        field.type_text(&path);
+        gui.settle();
+        assert_eq!(
+            gui.app().state.git.add_repository_path,
+            path,
+            "the path did not reach the dialog's field"
+        );
+        gui.harness.key_press(egui::Key::Enter);
+        gui.settle();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while gui.app().state.git.is_refreshing() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the added repository's read did not finish"
+            );
+            gui.settle();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        gui.settle();
+        assert!(
+            gui.app()
+                .state
+                .git
+                .repositories
+                .iter()
+                .any(|tab| tab.path == outside.path().canonicalize().unwrap()),
+            "the repository added by path has no tab: {:?}",
+            gui.app()
+                .state
+                .git
+                .repositories
+                .iter()
+                .map(|tab| tab.path.clone())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            gui.app().state.git.error.is_none(),
+            "adding the repository reported {:?}",
+            gui.app().state.git.error
+        );
+
+        // A repository born inside the project after the first scan is found by the rescan.
+        let nested = gui._project.path().join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q", "-b", "main"]);
+        open_git_tab_menu(&mut gui);
+        gui.harness.get_by_label("Rescan repositories").click();
+        gui.settle();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while gui.app().state.git.is_refreshing() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the rescanned repository's read did not finish"
+            );
+            gui.settle();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        gui.settle();
+        assert!(
+            gui.app()
+                .state
+                .git
+                .repositories
+                .iter()
+                .any(|tab| tab.path == nested.canonicalize().unwrap()),
+            "the rescan did not find the nested repository: {:?}",
+            gui.app()
+                .state
+                .git
+                .repositories
+                .iter()
+                .map(|tab| tab.path.clone())
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 /// The commands that talk to a remote, against a remote that lives on this disk.

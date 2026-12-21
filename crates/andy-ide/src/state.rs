@@ -1934,6 +1934,20 @@ impl AppState {
         }
     }
 
+    /// Re-scans the project directory for repositories, from the Git tab's own menu.
+    pub fn rescan_git_repositories(&mut self) {
+        let Some(root) = self
+            .project
+            .as_ref()
+            .map(|project| project.root().to_path_buf())
+        else {
+            return;
+        };
+        if let Err(error) = self.git.rescan_repositories(&root) {
+            self.git.error = Some(error);
+        }
+    }
+
     /// Reopens the tabs saved in `.andy-ide/workspace.json`.
     pub fn restore_tabs(&mut self) {
         let Some(state) = self

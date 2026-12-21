@@ -34,8 +34,6 @@ enum Asked {
     HideDiff,
     Switch(String),
     SelectRepository(usize),
-    RescanRepositories,
-    AddRepository,
     RemoveRepository(usize),
     CreateBranch,
 }
@@ -44,37 +42,12 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     state.git.refresh_on_panel();
 
     let mut asked = None;
-    let open_count = state.git.repositories.iter().filter(|tab| tab.open).count();
     let header_height = f32::from(
         state
             .config
             .header_height
             .clamp(ide_core::HEADER_HEIGHT_MIN, ide_core::HEADER_HEIGHT_MAX),
     );
-
-    // These controls operate on the project's repository set, not on the repository in front.
-    // Keeping them above the repository strip leaves the tab body focused on one repository.
-    if open_count > 1 {
-        super::top_band(ui, header_height, |ui| {
-            ui.horizontal_centered(|ui| {
-                if ui.small_button("Rescan").clicked() {
-                    asked = Some(Asked::RescanRepositories);
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.git.add_repository_path)
-                        .hint_text("Repository path")
-                        .desired_width(180.0),
-                );
-                if ui.small_button("Add").clicked()
-                    || (ui.input(|input| input.key_pressed(egui::Key::Enter))
-                        && !state.git.add_repository_path.trim().is_empty())
-                {
-                    asked = Some(Asked::AddRepository);
-                }
-            });
-        });
-        ui.add_space(6.0);
-    }
 
     let active = state.git.active_repository;
     let tabs: Vec<(usize, crate::git::GitRepositoryTab)> = state
@@ -150,18 +123,21 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
             // The commands that change the repository stand in the corner of the row, away from the
             // switches that only change what is shown: beside a `Changes`, a `Fetch` read like one more
             // way to look at the list. The corner is far enough that a line between them is noise.
-            if state.git.has_remote {
+            let close_alone = tabs.len() == 1;
+            if state.git.has_remote || close_alone {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    remote_buttons(ui, state);
+                    if close_alone
+                        && ui
+                            .add(egui::Button::new("×").small().frame(false))
+                            .on_hover_text("Close this repository tab")
+                            .clicked()
+                    {
+                        asked = Some(Asked::RemoveRepository(tabs[0].0));
+                    }
+                    if state.git.has_remote {
+                        remote_buttons(ui, state);
+                    }
                 });
-            }
-            if tabs.len() == 1
-                && ui
-                    .add(egui::Button::new("×").small().frame(false))
-                    .on_hover_text("Close this repository tab")
-                    .clicked()
-            {
-                asked = Some(Asked::RemoveRepository(tabs[0].0));
             }
         });
     });
@@ -500,19 +476,6 @@ fn apply(state: &mut AppState, asked: Option<Asked>) {
         Some(Asked::HideDiff) => state.git.diff_open = false,
         Some(Asked::Switch(name)) => state.git.switch_to(&name),
         Some(Asked::SelectRepository(index)) => state.git.select_repository(index),
-        Some(Asked::RescanRepositories) => {
-            if let Some(root) = state.project.as_ref().map(|project| project.root())
-                && let Err(error) = state.git.rescan_repositories(root)
-            {
-                state.git.error = Some(error);
-            }
-        }
-        Some(Asked::AddRepository) => {
-            let path = std::mem::take(&mut state.git.add_repository_path);
-            if let Err(error) = state.git.add_repository(PathBuf::from(path.trim())) {
-                state.git.error = Some(error);
-            }
-        }
         Some(Asked::RemoveRepository(index)) => state.git.remove_repository(index),
         Some(Asked::CreateBranch) => state.git.create_branch(),
         None => {}
@@ -638,5 +601,60 @@ fn remote_buttons(ui: &mut Ui, state: &mut AppState) {
     }
     if let Some(doing) = busy {
         ui.weak(format!("{doing}…"));
+    }
+}
+
+/// Draws the dialog asking for a repository path, if it is open.
+///
+/// A repository outside the project has no row to click, so its path is typed into the window
+/// like every other question; a path that is not a repository is reported by the panel.
+pub fn show_add_repository(ctx: &egui::Context, state: &mut AppState) {
+    if !state.git.add_repository_prompt {
+        return;
+    }
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        state.git.add_repository_prompt = false;
+        state.git.add_repository_path.clear();
+        return;
+    }
+    let enter = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        && !state.git.add_repository_path.trim().is_empty();
+    let mut answered = enter;
+    let mut cancelled = false;
+    egui::Modal::new(egui::Id::unique("andy-ide-add-repository")).show(ctx, |ui| {
+        ui.set_min_width(420.0);
+        ui.heading("Add repository");
+        ui.label("The path of a repository outside this project");
+        ui.add_space(4.0);
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut state.git.add_repository_path)
+                .hint_text("the path of the repository")
+                .desired_width(f32::INFINITY),
+        );
+        if !field.has_focus() {
+            field.request_focus();
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let ready = !state.git.add_repository_path.trim().is_empty();
+            if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
+                answered = true;
+            }
+            if ui.button("Cancel").clicked() {
+                cancelled = true;
+            }
+        });
+    });
+    if cancelled {
+        state.git.add_repository_prompt = false;
+        state.git.add_repository_path.clear();
+        return;
+    }
+    if answered {
+        state.git.add_repository_prompt = false;
+        let path = std::mem::take(&mut state.git.add_repository_path);
+        if let Err(error) = state.git.add_repository(PathBuf::from(path.trim())) {
+            state.git.error = Some(error);
+        }
     }
 }

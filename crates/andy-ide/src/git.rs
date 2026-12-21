@@ -116,8 +116,10 @@ pub struct GitState {
     pub repositories: Vec<GitRepositoryTab>,
     /// Active repository tab.
     pub active_repository: Option<usize>,
-    /// Path typed into the Git panel's manual-add field.
+    /// Path typed into the dialog that adds a repository by its path.
     pub add_repository_path: String,
+    /// Whether that dialog is on screen.
+    pub add_repository_prompt: bool,
     /// `None` when the project is not inside a repository.
     pub repo: Option<Repo>,
     /// The last read of the work tree, in the order the panel shows it.
@@ -296,8 +298,12 @@ impl GitState {
             })
             .collect();
         self.active_repository = active_path
-            .and_then(|path| self.repositories.iter().position(|tab| tab.path == path))
-            .or_else(|| (!self.repositories.is_empty()).then_some(0));
+            .and_then(|path| {
+                self.repositories
+                    .iter()
+                    .position(|tab| tab.open && tab.path == path)
+            })
+            .or_else(|| self.repositories.iter().position(|tab| tab.open));
         if let Some(index) = self.active_repository {
             self.select_repository(index);
         }
@@ -333,8 +339,13 @@ impl GitState {
             return;
         };
         tab.open = false;
-        if self.active_repository == Some(index) {
+        let was_in_front = self.active_repository == Some(index);
+        if was_in_front {
             self.active_repository = None;
+        }
+        if !was_in_front && self.repositories.iter().any(|tab| tab.open) {
+            // Closing a tab behind the one in front leaves the one in front where it is.
+            return;
         }
         if let Some(next) = self.repositories.iter().position(|tab| tab.open) {
             self.select_repository(next);

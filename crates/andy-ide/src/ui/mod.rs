@@ -243,6 +243,24 @@ impl TabViewer for Viewer<'_> {
         }
     }
 
+    /// The Git tab's own menu carries the commands that belong to the project's set of
+    /// repositories rather than to the one in front: a rescan of the project directory and a
+    /// repository added by its path. They stand in the tab's menu so the panel keeps its rows
+    /// for the repository it shows.
+    fn context_menu(&mut self, ui: &mut Ui, tab: &mut Tab, _path: egui_stack::TabPath) {
+        if *tab != Tab::Git {
+            return;
+        }
+        if ui.button("Rescan repositories").clicked() {
+            self.state.rescan_git_repositories();
+            ui.close();
+        }
+        if ui.button("Add repository by path…").clicked() {
+            self.state.git.add_repository_prompt = true;
+            ui.close();
+        }
+    }
+
     /// The dock wraps the panel of a tab in a scroll area of its own, both bars by default. Every panel
     /// here that holds something long scrolls what it holds itself, so the dock's outer horizontal bar had
     /// nothing to do: it showed as a full-width thumb over content that fitted — a bar a person reads as a
