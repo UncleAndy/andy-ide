@@ -198,6 +198,9 @@ impl GitState {
             {
                 self.repositories = found.into_iter().map(GitRepositoryTab::from).collect();
             }
+            if self.active_repository.is_none() && !self.repositories.is_empty() {
+                self.active_repository = Some(0);
+            }
         } else {
             self.repositories.clear();
             self.active_repository = None;
