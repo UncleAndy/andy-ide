@@ -17,11 +17,22 @@ fn folder_button(ui: &mut egui::Ui, text: &str, variant: ButtonVariant) -> bool 
         .clicked()
 }
 
+/// What a folder is being chosen for: a project to open, or a repository to add to the Git
+/// panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FolderPurpose {
+    #[default]
+    OpenProject,
+    AddRepository,
+}
+
 /// What the dialog shows: the directory in front, and the directories inside it.
 #[derive(Debug, Default)]
 pub struct FolderDialog {
     /// Whether the dialog is on screen.
     pub open: bool,
+    /// What the chosen folder is for.
+    pub purpose: FolderPurpose,
     /// The directory being looked at. `None` before it has ever been opened.
     pub current: Option<PathBuf>,
     /// The directories inside it, in name order.
@@ -34,12 +45,19 @@ impl FolderDialog {
     /// Opens the dialog at a directory: the one given, or the home of the person.
     pub fn open_at(&mut self, start: Option<&Path>) {
         self.open = true;
+        self.purpose = FolderPurpose::OpenProject;
         let at = start
             .filter(|path| path.is_dir())
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
         self.current = at;
         self.read();
+    }
+
+    /// Opens the dialog to pick a repository for the Git panel, at `start`.
+    pub fn open_repository_at(&mut self, start: Option<&Path>) {
+        self.open_at(start);
+        self.purpose = FolderPurpose::AddRepository;
     }
 
     /// Looks into another directory.
@@ -97,7 +115,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let mut asked: Option<PathBuf> = None;
     let mut close = false;
     let mut open = true;
-    Dialog::new("andy-ide-folder", "Open a project")
+    let (title, confirm) = match state.folder.purpose {
+        FolderPurpose::OpenProject => ("Open a project", "Open this folder"),
+        FolderPurpose::AddRepository => ("Add repository", "Add this repository"),
+    };
+    Dialog::new("andy-ide-folder", title)
         .width(520.0)
         .show(ctx, &mut open, |ui| {
             match state.folder.current.as_ref() {
@@ -151,7 +173,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if folder_button(ui, "Open this folder", ButtonVariant::Default) {
+                if folder_button(ui, confirm, ButtonVariant::Default) {
                     asked = state.folder.current.clone();
                 }
                 if folder_button(ui, "Cancel", ButtonVariant::Ghost) {
@@ -164,9 +186,18 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     }
     if let Some(path) = asked {
         state.folder.open = false;
-        // Opening it is the same errand as a choice from the list of recent projects: the frame
-        // that holds the panels is the one that does it.
-        state.switch_asked = Some(path);
+        match state.folder.purpose {
+            FolderPurpose::OpenProject => {
+                // Opening it is the same errand as a choice from the list of recent projects: the
+                // frame that holds the panels is the one that does it.
+                state.switch_asked = Some(path);
+            }
+            FolderPurpose::AddRepository => {
+                if let Err(error) = state.git.add_repository(path) {
+                    state.git.error = Some(error);
+                }
+            }
+        }
     }
     if close {
         state.folder.open = false;

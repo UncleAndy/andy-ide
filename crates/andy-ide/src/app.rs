@@ -560,7 +560,6 @@ impl App {
                 .push(crate::state::Action::OpenFile(path));
         }
         crate::ui::prompt::show(ui.ctx(), &mut self.state);
-        crate::ui::git::show_add_repository(ui.ctx(), &mut self.state);
         crate::ui::folder::show(ui.ctx(), &mut self.state);
         crate::ui::naming::show(ui.ctx(), &mut self.state);
         // The palette answers with what was picked, and the answer is carried out here, where both

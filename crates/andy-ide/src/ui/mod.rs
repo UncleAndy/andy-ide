@@ -255,8 +255,13 @@ impl TabViewer for Viewer<'_> {
             self.state.rescan_git_repositories();
             ui.close();
         }
-        if ui.button("Add repository by path…").clicked() {
-            self.state.git.add_repository_prompt = true;
+        if ui.button("Add repository…").clicked() {
+            let start = self
+                .state
+                .project
+                .as_ref()
+                .map(|project| project.root().to_path_buf());
+            self.state.folder.open_repository_at(start.as_deref());
             ui.close();
         }
     }

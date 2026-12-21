@@ -4,8 +4,6 @@
 //! Staging and committing are buttons on purpose: they change the repository, and a
 //! gesture that changes something should be one the user can see and aim at.
 
-use std::path::PathBuf;
-
 use egui::{Color32, RichText, Ui};
 use ide_git::{Area, Branch, Change, Kind};
 use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
@@ -601,60 +599,5 @@ fn remote_buttons(ui: &mut Ui, state: &mut AppState) {
     }
     if let Some(doing) = busy {
         ui.weak(format!("{doing}…"));
-    }
-}
-
-/// Draws the dialog asking for a repository path, if it is open.
-///
-/// A repository outside the project has no row to click, so its path is typed into the window
-/// like every other question; a path that is not a repository is reported by the panel.
-pub fn show_add_repository(ctx: &egui::Context, state: &mut AppState) {
-    if !state.git.add_repository_prompt {
-        return;
-    }
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        state.git.add_repository_prompt = false;
-        state.git.add_repository_path.clear();
-        return;
-    }
-    let enter = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-        && !state.git.add_repository_path.trim().is_empty();
-    let mut answered = enter;
-    let mut cancelled = false;
-    egui::Modal::new(egui::Id::unique("andy-ide-add-repository")).show(ctx, |ui| {
-        ui.set_min_width(420.0);
-        ui.heading("Add repository");
-        ui.label("The path of a repository outside this project");
-        ui.add_space(4.0);
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut state.git.add_repository_path)
-                .hint_text("the path of the repository")
-                .desired_width(f32::INFINITY),
-        );
-        if !field.has_focus() {
-            field.request_focus();
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let ready = !state.git.add_repository_path.trim().is_empty();
-            if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
-                answered = true;
-            }
-            if ui.button("Cancel").clicked() {
-                cancelled = true;
-            }
-        });
-    });
-    if cancelled {
-        state.git.add_repository_prompt = false;
-        state.git.add_repository_path.clear();
-        return;
-    }
-    if answered {
-        state.git.add_repository_prompt = false;
-        let path = std::mem::take(&mut state.git.add_repository_path);
-        if let Err(error) = state.git.add_repository(PathBuf::from(path.trim())) {
-            state.git.error = Some(error);
-        }
     }
 }

@@ -7296,7 +7296,7 @@ mod the_git_panel {
     }
 
     #[test]
-    fn the_git_tabs_menu_rescans_and_adds_a_repository_by_path() {
+    fn the_git_tabs_menu_rescans_and_adds_a_repository_from_the_folder_dialog() {
         let mut gui = managed(&[("a.txt", "one\n")], Some("a.txt"));
         show_panel(&mut gui);
         assert!(
@@ -7305,30 +7305,37 @@ mod the_git_panel {
             "the strip of project commands is still on the Git panel"
         );
 
-        // A repository outside the project is added by its path.
+        // A repository outside the project is added from the folder dialog.
         let outside = tempfile::tempdir().unwrap();
         git(outside.path(), &["init", "-q", "-b", "main"]);
         std::fs::write(outside.path().join("o.txt"), "outside\n").unwrap();
         commit_all(outside.path(), "outside commit");
 
         open_git_tab_menu(&mut gui);
-        gui.harness.get_by_label("Add repository by path…").click();
+        gui.harness.get_by_label("Add repository…").click();
         gui.settle();
         gui.settle();
-        let field = gui
-            .harness
-            .query_all_by_role(egui::accesskit::Role::TextInput)
-            .find(|node| node.is_focused())
-            .expect("the dialog's field did not take the keyboard");
-        let path = outside.path().to_str().unwrap().to_owned();
-        field.type_text(&path);
-        gui.settle();
-        assert_eq!(
-            gui.app().state.git.add_repository_path,
-            path,
-            "the path did not reach the dialog's field"
+        assert!(
+            gui.app().state.folder.open,
+            "the Git tab's menu did not open the folder dialog"
         );
-        gui.harness.key_press(egui::Key::Enter);
+        assert!(
+            gui.harness
+                .query_all_by_role(egui::accesskit::Role::TextInput)
+                .find(|node| node.is_focused())
+                .is_none(),
+            "the repository is asked for with a text field instead of the folder dialog"
+        );
+        assert!(
+            gui.harness.query_by_label("Add this repository").is_some(),
+            "the folder dialog does not offer to add the folder as a repository"
+        );
+        gui.app_mut()
+            .state
+            .folder
+            .descend(outside.path().to_path_buf());
+        gui.settle();
+        gui.harness.get_by_label("Add this repository").click();
         gui.settle();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while gui.app().state.git.is_refreshing() {
@@ -7360,6 +7367,30 @@ mod the_git_panel {
             gui.app().state.git.error.is_none(),
             "adding the repository reported {:?}",
             gui.app().state.git.error
+        );
+
+        // A folder that is not a repository is refused with a reason, and adds no tab.
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::write(plain.path().join("p.txt"), "plain\n").unwrap();
+        let before = gui.app().state.git.repositories.len();
+        open_git_tab_menu(&mut gui);
+        gui.harness.get_by_label("Add repository…").click();
+        gui.settle();
+        gui.app_mut()
+            .state
+            .folder
+            .descend(plain.path().to_path_buf());
+        gui.settle();
+        gui.harness.get_by_label("Add this repository").click();
+        gui.settle();
+        assert_eq!(
+            gui.app().state.git.repositories.len(),
+            before,
+            "a folder that is not a repository became a tab"
+        );
+        assert!(
+            gui.app().state.git.error.is_some(),
+            "a folder that is not a repository was refused without a reason"
         );
 
         // A repository born inside the project after the first scan is found by the rescan.

@@ -116,10 +116,6 @@ pub struct GitState {
     pub repositories: Vec<GitRepositoryTab>,
     /// Active repository tab.
     pub active_repository: Option<usize>,
-    /// Path typed into the dialog that adds a repository by its path.
-    pub add_repository_path: String,
-    /// Whether that dialog is on screen.
-    pub add_repository_prompt: bool,
     /// `None` when the project is not inside a repository.
     pub repo: Option<Repo>,
     /// The last read of the work tree, in the order the panel shows it.
