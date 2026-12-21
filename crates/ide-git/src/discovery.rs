@@ -342,7 +342,15 @@ mod tests {
             String::from_utf8_lossy(&status.stderr)
         );
         let status = std::process::Command::new("git")
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "submodule"])
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "submodule",
+            ])
             .current_dir(&parent)
             .status()
             .unwrap();
@@ -354,8 +362,16 @@ mod tests {
             .find(|entry| entry.path == submodule.canonicalize().unwrap())
             .unwrap();
 
-        assert_eq!(descriptor.kind, RepositoryKind::Submodule, "found: {found:?}");
-        assert_eq!(descriptor.parent, Some(parent.canonicalize().unwrap()), "found: {found:?}");
+        assert_eq!(
+            descriptor.kind,
+            RepositoryKind::Submodule,
+            "found: {found:?}"
+        );
+        assert_eq!(
+            descriptor.parent,
+            Some(parent.canonicalize().unwrap()),
+            "found: {found:?}"
+        );
         assert!(!descriptor.unavailable);
     }
 

@@ -2041,6 +2041,7 @@ mod layout_persistence_tests {
                 contexts: Default::default(),
                 session_names: Default::default(),
                 session_ids: None,
+                git_repositories: Default::default(),
                 company: Default::default(),
             })
             .unwrap();
@@ -2173,6 +2174,7 @@ mod layout_persistence_tests {
                 contexts: Default::default(),
                 session_names: Default::default(),
                 session_ids: None,
+                git_repositories: Default::default(),
                 company: Default::default(),
             })
             .unwrap();
@@ -2214,6 +2216,7 @@ mod layout_persistence_tests {
                 contexts: Default::default(),
                 session_names: Default::default(),
                 session_ids: None,
+                git_repositories: Default::default(),
                 company: Default::default(),
             })
             .unwrap();

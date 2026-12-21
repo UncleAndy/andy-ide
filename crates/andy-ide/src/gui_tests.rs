@@ -13648,6 +13648,7 @@ mod the_agent_panel {
                 .collect(),
                 session_names: Default::default(),
                 session_ids: None,
+                git_repositories: Default::default(),
                 company: Default::default(),
             })
             .unwrap();
@@ -13894,6 +13895,7 @@ mod the_agent_panel {
                 contexts: Default::default(),
                 session_names: Default::default(),
                 session_ids: None,
+                git_repositories: Default::default(),
                 company: Default::default(),
             })
             .unwrap();

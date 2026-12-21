@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use ide_git::discovery::{RepositoryDescriptor, RepositoryKind};
 use ide_git::{Area, Branch, Change, Commit, LineMark, Repo};
 
 /// How much history the panel keeps: enough to find yesterday's commit, not the
@@ -42,9 +43,9 @@ fn snapshot_of(repo: &Repo, check_remote: bool) -> Snapshot {
 }
 
 fn read_repository(root: &Path, check_remote: bool) -> Snapshot {
-    match Repo::discover(root) {
-        Some(repo) => snapshot_of(&repo, check_remote),
-        None => {
+    match Repo::open(root.to_path_buf()) {
+        Ok(repo) => snapshot_of(&repo, check_remote),
+        Err(_) => {
             let error = "This project is not a repository.".to_owned();
             Snapshot {
                 changes: Err(error.clone()),
@@ -71,9 +72,49 @@ pub struct DiffView {
     pub shown: usize,
 }
 
+/// One repository available as a Git panel tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitRepositoryTab {
+    pub path: PathBuf,
+    pub kind: RepositoryKind,
+    pub parent: Option<PathBuf>,
+    pub unavailable: bool,
+    pub manually_added: bool,
+}
+
+impl From<RepositoryDescriptor> for GitRepositoryTab {
+    fn from(descriptor: RepositoryDescriptor) -> Self {
+        Self {
+            path: descriptor.path,
+            kind: descriptor.kind,
+            parent: descriptor.parent,
+            unavailable: descriptor.unavailable,
+            manually_added: descriptor.manually_added,
+        }
+    }
+}
+
+impl GitRepositoryTab {
+    pub fn descriptor(&self) -> RepositoryDescriptor {
+        RepositoryDescriptor {
+            path: self.path.clone(),
+            kind: self.kind,
+            parent: self.parent.clone(),
+            unavailable: self.unavailable,
+            manually_added: self.manually_added,
+        }
+    }
+}
+
 /// The repository behind the current project, and what it last said.
 #[derive(Default)]
 pub struct GitState {
+    /// Repository tabs discovered or explicitly added for the project.
+    pub repositories: Vec<GitRepositoryTab>,
+    /// Active repository tab.
+    pub active_repository: Option<usize>,
+    /// Path typed into the Git panel's manual-add field.
+    pub add_repository_path: String,
     /// `None` when the project is not inside a repository.
     pub repo: Option<Repo>,
     /// The last read of the work tree, in the order the panel shows it.
@@ -145,8 +186,31 @@ impl GitState {
         if root == self.root {
             return;
         }
+        let switching_project = self.root.is_some();
         self.root = root.clone();
-        self.repo = root.and_then(Repo::discover);
+        if switching_project {
+            self.repositories.clear();
+            self.active_repository = None;
+        }
+        if let Some(root) = root.as_ref() {
+            if self.repositories.is_empty()
+                && let Ok(found) = ide_git::discovery::scan(root)
+            {
+                self.repositories = found.into_iter().map(GitRepositoryTab::from).collect();
+            }
+        } else {
+            self.repositories.clear();
+            self.active_repository = None;
+        }
+        if let Some(index) = self.active_repository {
+            self.repo = self
+                .repositories
+                .get(index)
+                .and_then(|tab| (!tab.unavailable).then(|| Repo::open(&tab.path).ok()))
+                .flatten();
+        } else {
+            self.repo = root.as_deref().and_then(Repo::discover);
+        }
         self.has_remote = self
             .repo
             .as_ref()
@@ -162,6 +226,109 @@ impl GitState {
         if self.repo.is_none() {
             self.error = Some("This project is not a repository.".to_owned());
         }
+    }
+
+    /// Restores the saved repository tabs for a project before the first panel frame.
+    pub fn restore_repositories(&mut self, saved: Vec<RepositoryDescriptor>) {
+        self.repositories = saved.into_iter().map(GitRepositoryTab::from).collect();
+        self.active_repository = (!self.repositories.is_empty()).then_some(0);
+    }
+
+    /// Re-scans the project and merges newly found repositories into the saved tabs.
+    pub fn rescan_repositories(&mut self, root: &Path) -> Result<(), String> {
+        let discovered = ide_git::discovery::scan(root).map_err(|error| error.to_string())?;
+        let saved = self.repository_descriptors();
+        let active_path = self
+            .active_repository
+            .and_then(|index| self.repositories.get(index))
+            .map(|tab| tab.path.clone());
+        self.repositories = ide_git::discovery::merge_saved(saved, discovered)
+            .into_iter()
+            .map(GitRepositoryTab::from)
+            .collect();
+        self.active_repository = active_path
+            .and_then(|path| self.repositories.iter().position(|tab| tab.path == path))
+            .or_else(|| (!self.repositories.is_empty()).then_some(0));
+        if let Some(index) = self.active_repository {
+            self.select_repository(index);
+        }
+        Ok(())
+    }
+
+    /// Adds an explicitly named repository without scanning its parent project.
+    pub fn add_repository(&mut self, path: PathBuf) -> Result<(), String> {
+        let repo = Repo::open(path.clone()).map_err(|error| error.to_string())?;
+        let path = repo
+            .root()
+            .ok_or_else(|| "repository has no worktree".to_owned())?;
+        if let Some(index) = self.repositories.iter().position(|tab| tab.path == path) {
+            self.select_repository(index);
+            return Ok(());
+        }
+        self.repositories.push(GitRepositoryTab {
+            path,
+            kind: RepositoryKind::Repository,
+            parent: None,
+            unavailable: false,
+            manually_added: true,
+        });
+        self.select_repository(self.repositories.len() - 1);
+        Ok(())
+    }
+
+    /// Removes a repository tab, keeping at least one tab when possible.
+    pub fn remove_repository(&mut self, index: usize) {
+        if index >= self.repositories.len() {
+            return;
+        }
+        self.repositories.remove(index);
+        self.active_repository = if self.repositories.is_empty() {
+            None
+        } else {
+            Some(index.min(self.repositories.len() - 1))
+        };
+        if let Some(index) = self.active_repository {
+            self.select_repository(index);
+        } else {
+            self.repo = None;
+        }
+    }
+
+    /// Returns the saved tab descriptors in display order.
+    pub fn repository_descriptors(&self) -> Vec<RepositoryDescriptor> {
+        self.repositories
+            .iter()
+            .map(GitRepositoryTab::descriptor)
+            .collect()
+    }
+
+    /// Switches the active Git tab and opens that exact repository root.
+    pub fn select_repository(&mut self, index: usize) {
+        let Some(tab) = self.repositories.get(index).cloned() else {
+            return;
+        };
+        self.active_repository = Some(index);
+        self.repo = if tab.unavailable {
+            None
+        } else {
+            Repo::open(&tab.path).ok()
+        };
+        self.has_remote = self
+            .repo
+            .as_ref()
+            .is_some_and(|repo| !repo.remotes().is_empty());
+        self.refresh_job = None;
+        self.refresh_requested = true;
+        self.changes.clear();
+        self.commits.clear();
+        self.selected = None;
+        self.commit_selected = None;
+        self.diff = None;
+        self.diff_error = None;
+        self.error = self
+            .repo
+            .is_none()
+            .then(|| "This repository is unavailable.".to_owned());
     }
 
     /// Starts a new frame. The active Git panel calls [`Self::refresh_on_panel`] once below.
@@ -209,14 +376,10 @@ impl GitState {
         if self.refresh_job.is_some() || !self.refresh_requested {
             return;
         }
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.repo.as_ref().and_then(Repo::root) else {
             self.refresh_requested = false;
             return;
         };
-        if self.repo.is_none() {
-            self.refresh_requested = false;
-            return;
-        }
         self.refresh_requested = false;
         let check_remote = !self.has_remote;
         let (sender, receiver) = std::sync::mpsc::channel();

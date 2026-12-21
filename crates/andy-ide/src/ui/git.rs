@@ -4,6 +4,8 @@
 //! Staging and committing are buttons on purpose: they change the repository, and a
 //! gesture that changes something should be one the user can see and aim at.
 
+use std::path::PathBuf;
+
 use egui::{Color32, RichText, Ui};
 use ide_git::{Area, Branch, Change, Kind};
 use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
@@ -31,6 +33,10 @@ enum Asked {
     Commit,
     HideDiff,
     Switch(String),
+    SelectRepository(usize),
+    RescanRepositories,
+    AddRepository,
+    RemoveRepository(usize),
     CreateBranch,
 }
 
@@ -38,6 +44,60 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     state.git.refresh_on_panel();
 
     let mut asked = None;
+    if !state.git.repositories.is_empty() {
+        let active = state.git.active_repository;
+        let tabs = state.git.repositories.clone();
+        ui.horizontal_wrapped(|ui| {
+            for (index, tab) in tabs.iter().enumerate() {
+                let name = tab
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_else(|| tab.path.to_str().unwrap_or("repository"));
+                let label = if tab.unavailable {
+                    format!("{name} (unavailable)")
+                } else {
+                    name.to_owned()
+                };
+                if ui
+                    .selectable_label(active == Some(index), label)
+                    .on_hover_text(tab.path.display().to_string())
+                    .clicked()
+                {
+                    asked = Some(Asked::SelectRepository(index));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.small_button("Rescan").clicked() {
+                asked = Some(Asked::RescanRepositories);
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut state.git.add_repository_path)
+                    .hint_text("Repository path")
+                    .desired_width(180.0),
+            );
+            if ui.small_button("Add").clicked()
+                || (ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && !state.git.add_repository_path.trim().is_empty())
+            {
+                asked = Some(Asked::AddRepository);
+            }
+            if let Some(index) = active
+                && ui.small_button("Remove").clicked()
+            {
+                asked = Some(Asked::RemoveRepository(index));
+            }
+        });
+        if let Some(index) = active.and_then(|index| tabs.get(index)) {
+            let mut breadcrumb = index.path.display().to_string();
+            if let Some(parent) = &index.parent {
+                breadcrumb.push_str("  ·  parent: ");
+                breadcrumb.push_str(&parent.display().to_string());
+            }
+            ui.weak(breadcrumb);
+        }
+    }
     let header_height = f32::from(
         state
             .config
@@ -405,6 +465,21 @@ fn apply(state: &mut AppState, asked: Option<Asked>) {
         Some(Asked::Commit) => state.git.commit(),
         Some(Asked::HideDiff) => state.git.diff_open = false,
         Some(Asked::Switch(name)) => state.git.switch_to(&name),
+        Some(Asked::SelectRepository(index)) => state.git.select_repository(index),
+        Some(Asked::RescanRepositories) => {
+            if let Some(root) = state.project.as_ref().map(|project| project.root())
+                && let Err(error) = state.git.rescan_repositories(root)
+            {
+                state.git.error = Some(error);
+            }
+        }
+        Some(Asked::AddRepository) => {
+            let path = std::mem::take(&mut state.git.add_repository_path);
+            if let Err(error) = state.git.add_repository(PathBuf::from(path.trim())) {
+                state.git.error = Some(error);
+            }
+        }
+        Some(Asked::RemoveRepository(index)) => state.git.remove_repository(index),
         Some(Asked::CreateBranch) => state.git.create_branch(),
         None => {}
     }

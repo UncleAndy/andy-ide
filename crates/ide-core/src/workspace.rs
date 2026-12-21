@@ -25,6 +25,21 @@ pub struct Workspace {
     dir: PathBuf,
 }
 
+/// One repository shown as a tab in the Git panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitRepositoryState {
+    /// Absolute repository worktree path.
+    pub path: PathBuf,
+    /// `repository`, `submodule`, or `worktree`.
+    pub kind: String,
+    /// Parent repository path for nested repositories, submodules, and worktrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<PathBuf>,
+    /// Whether the repository was added explicitly rather than discovered.
+    #[serde(default)]
+    pub manually_added: bool,
+}
+
 /// What the IDE remembers between runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceState {
@@ -90,6 +105,9 @@ pub struct WorkspaceState {
     /// ACP. The name a person gives is kept here, with the project the conversations were had in.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_names: BTreeMap<String, String>,
+    /// Repositories shown as tabs in the Git panel, in their saved order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_repositories: Vec<GitRepositoryState>,
     /// The conversations of this project, by session id — the ones the panel offers.
     ///
     /// The agent lists every conversation it serves and knows nothing about projects: Hermes asks
@@ -174,6 +192,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn state_round_trips_git_repository_tabs() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(root.path()).unwrap();
+        let state = WorkspaceState {
+            git_repositories: vec![GitRepositoryState {
+                path: PathBuf::from("services/api"),
+                kind: "submodule".to_owned(),
+                parent: Some(PathBuf::from(".")),
+                manually_added: false,
+            }],
+            ..WorkspaceState::default()
+        };
+
+        workspace.write_state(&state).unwrap();
+
+        assert_eq!(
+            workspace.read_state().git_repositories,
+            state.git_repositories
+        );
+    }
+
+    #[test]
     fn opening_creates_the_directory_and_ignores_the_cache() {
         let root = tempfile::tempdir().unwrap();
         let workspace = Workspace::open(root.path()).unwrap();
@@ -199,6 +239,7 @@ mod tests {
             contexts: Default::default(),
             session_names: Default::default(),
             session_ids: None,
+            git_repositories: Default::default(),
             company: BTreeMap::from([("editor".to_owned(), vec!["problems".to_owned()])]),
         };
         workspace.write_state(&state).unwrap();
@@ -223,6 +264,7 @@ mod tests {
                 contexts: Default::default(),
                 session_names: Default::default(),
                 session_ids: None,
+                git_repositories: Default::default(),
                 company: Default::default(),
             })
             .unwrap();

@@ -1950,6 +1950,24 @@ impl AppState {
         else {
             return;
         };
+        self.git.restore_repositories(
+            state
+                .git_repositories
+                .iter()
+                .map(|entry| ide_git::discovery::RepositoryDescriptor {
+                    path: entry.path.clone(),
+                    kind: match entry.kind.as_str() {
+                        "submodule" => ide_git::discovery::RepositoryKind::Submodule,
+                        "worktree" => ide_git::discovery::RepositoryKind::Worktree,
+                        _ => ide_git::discovery::RepositoryKind::Repository,
+                    },
+                    parent: entry.parent.clone(),
+                    unavailable: !entry.path.is_dir(),
+                    manually_added: entry.manually_added,
+                })
+                .collect(),
+        );
+
         // What the panel knew about each conversation comes back with it: an agent names the size
         // of its window only after the first exchange of a restored session, and a blank figure
         // until then reads as a conversation that remembered nothing.
@@ -2243,6 +2261,21 @@ impl AppState {
                 .session_ids
                 .as_ref()
                 .map(|ids| ids.iter().cloned().collect()),
+            git_repositories: self
+                .git
+                .repository_descriptors()
+                .into_iter()
+                .map(|entry| ide_core::GitRepositoryState {
+                    path: entry.path,
+                    kind: match entry.kind {
+                        ide_git::discovery::RepositoryKind::Submodule => "submodule".to_owned(),
+                        ide_git::discovery::RepositoryKind::Worktree => "worktree".to_owned(),
+                        ide_git::discovery::RepositoryKind::Repository => "repository".to_owned(),
+                    },
+                    parent: entry.parent,
+                    manually_added: entry.manually_added,
+                })
+                .collect(),
             contexts: self
                 .agent
                 .contexts
