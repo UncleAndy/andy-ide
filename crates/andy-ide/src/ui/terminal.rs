@@ -872,8 +872,7 @@ impl Terminal {
         let mut choose = None;
         let mut close = None;
         let mut open = false;
-        crate::ui::tab_band(ui, header_height, PAPER, |ui| {
-            let mut here_rect = None;
+        crate::ui::tab_band(ui, header_height, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (index, pane) in self.panes.iter().enumerate() {
@@ -887,9 +886,6 @@ impl Terminal {
                         None,
                         Some(("×", "close this session")),
                     );
-                    if here {
-                        here_rect = Some(response.rect);
-                    }
                     if response.clicked() {
                         choose = Some(index);
                     }
@@ -906,7 +902,6 @@ impl Terminal {
                     open = true;
                 }
             });
-            here_rect
         });
         let mut switched = false;
         if let Some(index) = choose {

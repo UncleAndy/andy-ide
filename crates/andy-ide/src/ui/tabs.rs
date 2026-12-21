@@ -40,9 +40,7 @@ pub fn strip(ui: &mut Ui, state: &mut AppState) {
     let mut activate = None;
     let mut close = None;
 
-    let paper = ui.visuals().extreme_bg_color;
-    crate::ui::tab_band(ui, header_height, paper, |ui| {
-        let mut here_rect = None;
+    crate::ui::tab_band(ui, header_height, |ui| {
         ui.horizontal_centered(|ui| {
             egui::ScrollArea::horizontal()
                 .id_salt("tab_strip")
@@ -66,9 +64,6 @@ pub fn strip(ui: &mut Ui, state: &mut AppState) {
                                 Some(&tips[*index]),
                                 Some(("x", "close")),
                             );
-                            if here {
-                                here_rect = Some(response.rect);
-                            }
                             if response.clicked() {
                                 activate = Some(*index);
                             }
@@ -82,7 +77,6 @@ pub fn strip(ui: &mut Ui, state: &mut AppState) {
                     });
                 });
         });
-        here_rect
     });
 
     if let Some(index) = activate {

@@ -60,9 +60,7 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
         // Repository tabs stand in the same strip as the terminal's and the editor's tabs. The
         // close button is part of each tab, while the repository itself remains persisted after
         // closing.
-        let body = ui.visuals().panel_fill;
-        super::tab_band(ui, header_height, body, |ui| {
-            let mut here_rect = None;
+        super::tab_band(ui, header_height, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (index, tab) in &tabs {
@@ -86,9 +84,6 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
                         Some(&repository_tip(tab)),
                         Some(("×", "Close this repository tab")),
                     );
-                    if here {
-                        here_rect = Some(response.rect);
-                    }
                     if response.clicked() {
                         asked = Some(Asked::SelectRepository(*index));
                     }
@@ -97,7 +92,6 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
                     }
                 }
             });
-            here_rect
         });
     }
 

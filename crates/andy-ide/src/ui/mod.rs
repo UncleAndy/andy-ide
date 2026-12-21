@@ -73,16 +73,8 @@ const TAB_BAND_GAP: f32 = 6.0;
 /// the repositories of the Git panel — stands `height` points tall on a hairline, the way the
 /// dock's tabs stand on theirs, and leaves [`TAB_BAND_GAP`] below it for the panel's content.
 ///
-/// `body` is the colour of the panel under the strip. `add_contents` draws the tabs and returns
-/// the rectangle of the tab in front, if there is one: the hairline under it is covered and the
-/// gap below it is filled with `body`, so the tab opens into the panel instead of standing as a
-/// button in a box.
-pub(crate) fn tab_band(
-    ui: &mut Ui,
-    height: f32,
-    body: egui::Color32,
-    add_contents: impl FnOnce(&mut Ui) -> Option<egui::Rect>,
-) {
+/// `add_contents` draws the tabs; the strip itself is only the hairline they stand on.
+pub(crate) fn tab_band(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui)) {
     let height = height.max(0.0);
     let gap = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -103,18 +95,7 @@ pub(crate) fn tab_band(
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
     band.set_clip_rect(strip);
-    if let Some(tab) = add_contents(&mut band) {
-        // The tab in front opens into the panel: no hairline under it, and the gap down to the
-        // body is the body's own colour.
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(tab.left() + 1.0, strip.bottom() - 1.5),
-                egui::pos2(tab.right() - 1.0, rect.bottom()),
-            ),
-            0.0,
-            body,
-        );
-    }
+    add_contents(&mut band);
 }
 
 /// One tab of a panel's own strip, drawn the way the dock draws its tabs: rounded at the top and
