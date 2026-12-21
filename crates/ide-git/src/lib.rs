@@ -14,6 +14,7 @@ use gix::status::index_worktree::Item as WorktreeItem;
 
 pub mod blame;
 pub mod diff;
+pub mod discovery;
 pub mod log;
 pub mod ops;
 pub use blame::BlameLine;
@@ -107,6 +108,14 @@ impl Repo {
     pub fn discover(path: impl AsRef<Path>) -> Option<Self> {
         let inner = gix::discover(path.as_ref()).ok()?;
         Some(Self { inner })
+    }
+
+    /// Opens exactly the repository at `path`, without walking up to a parent repository.
+    pub fn open(path: impl Into<PathBuf>) -> anyhow::Result<Self> {
+        let path = path.into().canonicalize()?;
+        Ok(Self {
+            inner: gix::open(path)?,
+        })
     }
 
     /// The repository underneath, for the rest of the crate.
