@@ -162,6 +162,9 @@ pub struct GitState {
     /// A network command is the one thing here that can take minutes, so it runs on a
     /// thread of its own and the panel stays usable while it does.
     network: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// The work tree of the repository the running network command was started for, so its
+    /// answer is never applied to a repository the user switched to while it was in flight.
+    network_root: Option<PathBuf>,
     /// What that command is doing, in one word, for the panel to show.
     pub network_busy: Option<&'static str>,
     /// The root this state belongs to, so a second project re-opens it.
@@ -404,6 +407,13 @@ impl GitState {
         self.commit_selected = None;
         self.diff = None;
         self.diff_error = None;
+        // Everything read or typed for the previous repository belongs to that repository: a
+        // branch list, a half-typed branch name, a commit message or an outcome shown over the
+        // new tab would offer the new repository the previous one's answers.
+        self.branches.clear();
+        self.branch_name.clear();
+        self.message.clear();
+        self.outcome = None;
         self.error = self
             .repo
             .is_none()
@@ -773,18 +783,20 @@ impl GitState {
         if self.network.is_some() {
             return;
         }
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.repo.as_ref().and_then(Repo::root) else {
             return;
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         self.network = Some(receiver);
+        self.network_root = Some(root.clone());
         self.network_busy = Some(doing);
         self.outcome = None;
         std::thread::spawn(move || {
-            let result = Repo::discover(&root)
-                .ok_or_else(|| anyhow::anyhow!("This project is not a repository."))
-                .and_then(|repo| operation(&repo))
-                .map_err(|error| format!("{error}"));
+            // Opened by its own work tree, not discovered from the project root: the repository
+            // in front may be one the project does not contain.
+            let result = Repo::open(root)
+                .map_err(|error| format!("{error}"))
+                .and_then(|repo| operation(&repo).map_err(|error| format!("{error}")));
             // The receiver may be gone because the project was closed; the answer is
             // then of no use to anybody.
             let _ = sender.send(result);
@@ -805,6 +817,13 @@ impl GitState {
         };
         self.network = None;
         self.network_busy = None;
+        let started_for = self.network_root.take();
+        let current = self.repo.as_ref().and_then(Repo::root);
+        if started_for.is_some() && started_for != current {
+            // The user switched to another repository while the command was in flight: the
+            // answer belongs to the repository it was asked from, not the one on screen now.
+            return;
+        }
         match answer {
             Ok(said) => self.outcome = Some(said),
             Err(error) => self.outcome = Some(error),

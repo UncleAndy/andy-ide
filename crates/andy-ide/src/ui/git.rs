@@ -196,6 +196,7 @@ fn changes(ui: &mut Ui, state: &mut AppState) {
         // The one remedy worth offering here: a project that is not a repository can
         // become one, and the alternative is telling the user to go and type it.
         if state.git.repo.is_none()
+            && state.git.repositories.is_empty()
             && ui
                 .add(
                     Button::new("Initialise a repository")
