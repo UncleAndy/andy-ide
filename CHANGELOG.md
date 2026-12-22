@@ -4,14 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.7.0] — 2026-12-21
+## [0.7.1] — 2026-12-22
 
-A feature release: the Git panel keeps several repositories of one project in their own tabs, the tabs inside the panels are drawn as tabs, the Files preview shows SVG files, and the folder dialog's rows span its width.
+A feature release: the Git panel keeps several repositories of one project in their own tabs and every button of a repository's page acts on that repository, the tabs inside the panels are drawn as tabs, the Files preview shows SVG files, the folder dialog's rows span its width, and the agent can ask the window which project is in front.
 
 ### Git
 
 - One tab per repository — nested repositories, Git submodules and linked worktrees — with the tab order kept in `.andy-ide/workspace.json`. The first project open scans once; `Rescan repositories` and `Add repository…` (the window's folder dialog) sit in the `Git` tab's context menu.
 - Closing a tab keeps it saved; closing the last tab hides the Git panel and reopening restores the saved tabs. Selecting a tab reloads that repository's Changes and History, each tab opens its exact worktree root, and the tab tooltip names the path and the parent repository.
+- `Push`, `Pull` and `Fetch` run against the repository in front — its own work tree, not the project root — and an answer meant for a repository left behind is dropped; switching tabs clears the previous repository's branch list, branch name, commit message and outcome; `Initialise a repository` is offered only when the project has no repository tabs.
 
 ### Panels
 
@@ -25,9 +26,13 @@ A feature release: the Git panel keeps several repositories of one project in th
 
 - Rows span the whole width of the window and the row under the pointer is marked.
 
+### Agent
+
+- The window's MCP server answers `ide_project_info` with the project in front — its root, its name and the path of its `.andy-ide` directory, or `project: null` when none is open — published where a project is put in front as well as on the frame; the ACP note that names the terminal tools names this one too.
+
 ### Tests
 
-- New unit and GUI checks cover repository discovery and tabs, the `Git` tab menu commands and the folder dialog's rows, the editor tabs' look, and SVG rasterization and preview.
+- New unit and GUI checks cover repository discovery and tabs, the `Git` tab menu commands and the folder dialog's rows, the editor tabs' look, SVG rasterization and preview, and the MCP project answer before any frame.
 
 ## [0.6.1] — 2026-12-20
 
