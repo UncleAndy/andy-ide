@@ -721,6 +721,7 @@ impl Terminal {
                 })
                 .collect(),
             active: self.active_id(),
+            project: None,
         }
     }
 

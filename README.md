@@ -430,9 +430,11 @@ session opens, in `session/new` and `session/load`. There is no separate binary 
 and no socket in the project, so the agent, which lives in a container of its own,
 reaches the terminals without a published port or a password. The agent's tools gain
 `ide_terminal_list`, `ide_terminal_active`, `ide_terminal_tail_lines` and
-`ide_terminal_tail_calls`. A tail is read from the scrollback the terminal keeps, so the
-agent sees what a person sees: the last lines of the screen, or everything since the
-command that was entered.
+`ide_terminal_tail_calls`, and `ide_project_info`, which names the project the window has
+in front: its root directory, its name and the path of its `.andy-ide` directory, so the
+agent can tell which project it is working in without looking for the directory itself. A
+tail is read from the scrollback the terminal keeps, so the agent sees what a person sees:
+the last lines of the screen, or everything since the command that was entered.
 
 Plan and state:
 [`.hermes/plans/2026-12-06_andy-ide-mcp-http.md`](.hermes/plans/2026-12-06_andy-ide-mcp-http.md).

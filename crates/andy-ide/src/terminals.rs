@@ -1,14 +1,44 @@
-//! The terminals as the MCP server reads them.
+//! The terminals and the project as the MCP server reads them.
 //!
 //! The window owns its panes, and the agent's requests arrive on connection threads that
 //! cannot wait for a frame: a window that is minimised, on another desktop, or otherwise
 //! not drawing never runs one. So the window publishes what it has — the panes' ids, their
-//! titles and a read-only handle on each screen — and the server answers from that copy, in
-//! the thread the request arrived on. The screen itself lives in the session's parser,
-//! behind a lock the reader thread already takes, so the reader that is not the window sees
-//! the same text the window would draw.
+//! titles and a read-only handle on each screen, and the project it has in front — and the
+//! server answers from that copy, in the thread the request arrived on. The screen itself
+//! lives in the session's parser, behind a lock the reader thread already takes, so the
+//! reader that is not the window sees the same text the window would draw.
 
 use ide_term::ScreenView;
+
+/// The project the window has in front, as `ide_project_info` answers it.
+///
+/// The `.andy-ide` directory is the mark of a project: it stands in the project root, and
+/// the answer names both so the agent can say which project it is working in without
+/// looking for the directory itself.
+#[derive(Clone, serde::Serialize)]
+pub struct ProjectInfo {
+    /// The absolute path of the project root.
+    pub root: String,
+    /// The directory's own name.
+    pub name: String,
+    /// Where the IDE keeps this project's own files: `<root>/.andy-ide`.
+    pub ide_dir: String,
+}
+
+impl ProjectInfo {
+    /// The project whose root is `root`.
+    pub fn of(root: &std::path::Path) -> Self {
+        let name = root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.display().to_string());
+        Self {
+            root: root.display().to_string(),
+            name,
+            ide_dir: root.join(ide_core::WORKSPACE_DIR).display().to_string(),
+        }
+    }
+}
 
 /// One terminal pane, as the `list` answer sees it.
 #[derive(serde::Serialize)]
@@ -32,22 +62,25 @@ pub struct PaneView {
     pub screen: ScreenView,
 }
 
-/// What the window publishes: its panes, and the one in front.
+/// What the window publishes: its panes, the one in front, and the project in front.
 #[derive(Clone, Default)]
 pub struct View {
     /// The panes, in the order of their tabs.
     pub panes: Vec<PaneView>,
     /// The pane in front, when there is one.
     pub active: Option<u64>,
+    /// The project the window has in front, or `None` when it has none open.
+    pub project: Option<ProjectInfo>,
 }
 
 impl View {
-    /// Answers one request about the terminals.
+    /// Answers one request about the window.
     ///
     /// Methods: `list` (every pane), `active` (the pane in front, or null when none is
     /// open), `tail_lines` and `tail_calls` (the tail of one pane's screen, named by
-    /// `ide_terminal_id` or the active one when the id is absent). `truncated` says the
-    /// content held more than was asked for.
+    /// `ide_terminal_id` or the active one when the id is absent), and `project` (the
+    /// project in front: its root, its name and the path of its `.andy-ide`, or null when
+    /// no project is open). `truncated` says the content held more than was asked for.
     pub fn answer(
         &self,
         method: &str,
@@ -56,6 +89,7 @@ impl View {
         match method {
             "list" => Ok(serde_json::json!({ "terminals": self.list() })),
             "active" => Ok(serde_json::json!({ "id": self.active })),
+            "project" => Ok(serde_json::json!({ "project": self.project })),
             "tail_lines" => {
                 let pane = self.pane_for(params)?;
                 let lines = count_param(params, "lines", 1, 2000)?;

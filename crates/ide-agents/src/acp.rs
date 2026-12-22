@@ -1613,7 +1613,7 @@ struct NewSessionRaw {
     /// The directory the conversation is opened in.
     cwd: PathBuf,
     /// Servers this client brings: the `ide-terminal` MCP server, which answers
-    /// the agent's questions about the window's terminals.
+    /// the agent's questions about the window's terminals and the project in front.
     mcp_servers: Vec<serde_json::Value>,
     /// What this window says about itself when it opens a conversation.
     #[serde(rename = "_meta")]
@@ -1636,7 +1636,8 @@ struct LoadSessionRaw {
 }
 
 /// The MCP server this window brings to a conversation: a streamable HTTP server named
-/// `ide-terminal` that answers the agent's questions about the IDE's terminals.
+/// `ide-terminal` that answers the agent's questions about the IDE's terminals and the
+/// project in front.
 ///
 /// The URL is this window's own endpoint (see `crate::mcp`): the agent reaches it over the
 /// docker bridge, with no binary of its own to place, copy or keep fresh.
@@ -1673,7 +1674,8 @@ fn fresh_conversation(cwd: &Path, mcp: Option<&str>) -> NewSessionRaw {
                      terminal for every file operation, in the cwd above. The state of the \
                      IDE's own terminals is served by the ide-terminal MCP server: \
                      ide_terminal_list, ide_terminal_active, ide_terminal_tail_lines, \
-                     ide_terminal_tail_calls."
+                     ide_terminal_tail_calls. The project this window has open is \
+                     ide_project_info: its root directory and the .andy-ide directory inside it."
         }),
     }
 }
@@ -2018,6 +2020,10 @@ mod tests {
         assert!(
             note.contains("ide_terminal_tail_calls"),
             "the note does not name the tools: {note}"
+        );
+        assert!(
+            note.contains("ide_project_info"),
+            "the note does not name the project tool: {note}"
         );
 
         let kept = kept_conversation(dir.path(), "kept-1", Some("http://172.18.0.1:4321/mcp"));

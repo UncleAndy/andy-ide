@@ -14,8 +14,9 @@
 //! The answer does not wait for a frame. The screen a terminal shows is kept by the
 //! session's parser, which the reader thread fills without any help from the draw loop, and
 //! the window publishes its panes into a [`crate::terminals::View`] — the ids, the titles and
-//! a read-only handle on each screen — with [`McpServer::publish`]. A connection thread
-//! answers from that copy, in the thread the request arrived on.
+//! a read-only handle on each screen — together with the project it has in front, with
+//! [`McpServer::publish`]. A connection thread answers from that copy, in the thread the
+//! request arrived on.
 //!
 //! The first version of this server answered in the window's frame instead: the connection
 //! queued a request and waited while the window drew. That answered nothing at all whenever
@@ -38,9 +39,14 @@ use crate::terminals::View;
 /// `hermes-net` bridge gateway.
 const DEFAULT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(172, 18, 0, 1));
 
-/// The four tools: (name, description, input schema).
-static TOOLS: LazyLock<[(&str, &str, Value); 4]> = LazyLock::new(|| {
+/// The five tools: (name, description, input schema).
+static TOOLS: LazyLock<[(&str, &str, Value); 5]> = LazyLock::new(|| {
     [
+        (
+            "ide_project_info",
+            "The project open in the IDE window: its root directory (the directory that holds `.andy-ide`), its name, and the path of that `.andy-ide` directory. Ask this to learn which project is current.",
+            json!({"type": "object", "properties": {}}),
+        ),
         (
             "ide_terminal_list",
             "List the terminals open in the IDE: each entry has an id, a title and whether the shell is alive.",
@@ -92,7 +98,7 @@ static TOOLS: LazyLock<[(&str, &str, Value); 4]> = LazyLock::new(|| {
     ]
 });
 
-/// The `tools/list` answer: the four tools with their schemas.
+/// The `tools/list` answer: the five tools with their schemas.
 fn tools() -> Vec<Value> {
     TOOLS
         .iter()
@@ -147,6 +153,7 @@ fn handle(msg: &Value, ask: &Ask<'_>) -> Value {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let ide_method = match name {
+                "ide_project_info" => "project",
                 "ide_terminal_list" => "list",
                 "ide_terminal_active" => "active",
                 "ide_terminal_tail_lines" => "tail_lines",
@@ -305,14 +312,27 @@ impl McpServer {
         format!("http://{}:{}/mcp", self.host, self.port)
     }
 
-    /// Copies the window's panes into what the connection threads read.
+    /// The server of a check: loopback, a port the kernel picked, on the view given.
+    #[cfg(test)]
+    pub(crate) fn on_loopback(view: View) -> Self {
+        Self::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST), view).expect("the loopback server")
+    }
+
+    /// Copies the window's panes and the project in front into what the connection threads
+    /// read.
     ///
-    /// Called every frame, and cheap by design: a pane's screen is a handle on the session's
-    /// parser, not the text, so this copies a few ids, titles and pointers. The copy outlives
-    /// the frame that wrote it, which is the point — the agent is answered while the window is
-    /// away, and the text it reads is whatever the reader thread has parsed by then.
-    pub fn publish(&self, terminal: &crate::ui::terminal::Terminal) {
-        let published = terminal.published();
+    /// Called every frame and once for every project put in front (`App::adopt_project`), and
+    /// cheap by design: a pane's screen is a handle on the session's parser, not the text, so
+    /// this copies a few ids, titles and pointers. The copy outlives the frame that wrote it,
+    /// which is the point — the agent is answered while the window is away, and the text it
+    /// reads is whatever the reader thread has parsed by then.
+    pub fn publish(
+        &self,
+        terminal: &crate::ui::terminal::Terminal,
+        project: Option<&std::path::Path>,
+    ) {
+        let mut published = terminal.published();
+        published.project = project.map(crate::terminals::ProjectInfo::of);
         let mut view = self
             .view
             .lock()
@@ -504,6 +524,62 @@ fn reply(
     stream.flush()
 }
 
+/// Sends one HTTP request to a check's server and reads the whole response (the server
+/// closes the connection).
+#[cfg(test)]
+fn request(address: std::net::SocketAddr, head: &str) -> (String, String) {
+    let mut stream = TcpStream::connect(address).expect("connect");
+    stream.write_all(head.as_bytes()).expect("write");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read");
+    split(&response)
+}
+
+/// One `POST /mcp` with a JSON body.
+#[cfg(test)]
+fn post(address: std::net::SocketAddr, body: &str) -> (String, String) {
+    post_to(address, "/mcp", body)
+}
+
+#[cfg(test)]
+fn post_to(address: std::net::SocketAddr, path: &str, body: &str) -> (String, String) {
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    request(address, &head)
+}
+
+/// The status line and the body of a response.
+#[cfg(test)]
+fn split(response: &str) -> (String, String) {
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((response, ""));
+    (
+        head.lines().next().unwrap_or_default().to_owned(),
+        body.to_owned(),
+    )
+}
+
+/// One `tools/call` sent to a loopback server: the JSON the agent reads out of the answer, or
+/// the plain message of an error.
+#[cfg(test)]
+pub(crate) fn call_tool(server: &McpServer, name: &str, arguments: Value) -> Value {
+    let address = std::net::SocketAddr::new(server.host, server.port);
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    });
+    let (_, answer) = post(address, &body.to_string());
+    let answer: Value = serde_json::from_str(&answer).expect("the answer is JSON");
+    let text = answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    serde_json::from_str(&text).unwrap_or(Value::String(text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,41 +592,9 @@ mod tests {
 
     /// The server of a test, with the panes the window published.
     fn server_with(view: View) -> (McpServer, SocketAddr) {
-        let server =
-            McpServer::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST), view).expect("the server");
+        let server = McpServer::on_loopback(view);
         let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), server.port);
         (server, address)
-    }
-
-    /// Sends one HTTP request and reads the whole response (the server closes).
-    fn request(address: SocketAddr, head: &str) -> (String, String) {
-        let mut stream = TcpStream::connect(address).expect("connect");
-        stream.write_all(head.as_bytes()).expect("write");
-        let mut response = String::new();
-        stream.read_to_string(&mut response).expect("read");
-        split(&response)
-    }
-
-    /// One `POST /mcp` with a JSON body.
-    fn post(address: SocketAddr, body: &str) -> (String, String) {
-        post_to(address, "/mcp", body)
-    }
-
-    fn post_to(address: SocketAddr, path: &str, body: &str) -> (String, String) {
-        let head = format!(
-            "POST {path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        request(address, &head)
-    }
-
-    /// The status line and the body of a response.
-    fn split(response: &str) -> (String, String) {
-        let (head, body) = response.split_once("\r\n\r\n").unwrap_or((response, ""));
-        (
-            head.lines().next().unwrap_or_default().to_owned(),
-            body.to_owned(),
-        )
     }
 
     #[test]
@@ -632,12 +676,12 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_offers_the_four_terminal_tools() {
+    fn tools_list_offers_the_project_and_the_four_terminal_tools() {
         let ask = |_: &str, _: Value| -> Result<Value, String> { Ok(json!({})) };
         let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let answer = handle(&message, &ask);
         let tools = answer["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 5);
         let names: Vec<&str> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
@@ -645,6 +689,7 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "ide_project_info",
                 "ide_terminal_list",
                 "ide_terminal_active",
                 "ide_terminal_tail_lines",
@@ -658,12 +703,14 @@ mod tests {
                 tool["name"]
             );
         }
-        let tail_lines = &tools[2]["inputSchema"]["properties"];
+        let project = tools[0]["inputSchema"]["properties"].as_object().unwrap();
+        assert!(project.is_empty(), "ide_project_info takes no argument");
+        let tail_lines = &tools[3]["inputSchema"]["properties"];
         assert_eq!(tail_lines["ide_terminal_id"]["type"], "string");
         assert_eq!(tail_lines["lines"]["type"], "integer");
         assert_eq!(tail_lines["lines"]["minimum"], 1);
         assert_eq!(tail_lines["lines"]["maximum"], 2000);
-        let tail_calls = &tools[3]["inputSchema"]["properties"];
+        let tail_calls = &tools[4]["inputSchema"]["properties"];
         assert_eq!(tail_calls["ide_terminal_id"]["type"], "string");
         assert_eq!(tail_calls["calls"]["type"], "integer");
         assert_eq!(tail_calls["calls"]["minimum"], 1);
@@ -870,7 +917,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         let mut seen = String::new();
         while std::time::Instant::now() < deadline {
-            server.publish(&terminal);
+            server.publish(&terminal, None);
             let (_, answer) = post(address, body);
             if answer.contains("marker-4711") {
                 seen = answer;
@@ -914,5 +961,72 @@ mod tests {
                 .unwrap()
                 .contains("\"id\":null")
         );
+    }
+
+    #[test]
+    fn the_project_in_front_is_answered_without_a_frame() {
+        // What the agent asks at the very start of a conversation: which project is this.
+        // The answer comes from what the window published, not from a frame, so a window
+        // that has not drawn yet answers just the same.
+        let project = tempfile::tempdir().expect("a project");
+        let root = project.path();
+        let (server, _address) = server();
+        let terminal = crate::ui::terminal::Terminal::new();
+        server.publish(&terminal, Some(root));
+
+        let answer = call_tool(&server, "ide_project_info", json!({}));
+        let project = &answer["project"];
+        assert_eq!(project["root"], root.display().to_string());
+        assert_eq!(
+            project["name"],
+            root.file_name().unwrap().to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            project["ide_dir"],
+            root.join(".andy-ide").display().to_string()
+        );
+    }
+
+    #[test]
+    fn a_project_put_in_front_replaces_the_answer() {
+        // A move to another project is the same errand as a launch: the next call names
+        // the project in front now, never the one before it.
+        let first = tempfile::tempdir().expect("the first project");
+        let second = tempfile::tempdir().expect("the second project");
+        let (server, _address) = server();
+        let terminal = crate::ui::terminal::Terminal::new();
+        server.publish(&terminal, Some(first.path()));
+        server.publish(&terminal, Some(second.path()));
+
+        let answer = call_tool(&server, "ide_project_info", json!({}));
+        assert_eq!(
+            answer["project"]["root"],
+            second.path().display().to_string()
+        );
+    }
+
+    #[test]
+    fn a_window_without_a_project_says_null() {
+        let (server, _address) = server();
+        let answer = call_tool(&server, "ide_project_info", json!({}));
+        assert_eq!(answer["project"], Value::Null);
+    }
+
+    #[test]
+    fn the_project_call_reaches_the_view() {
+        let ask = |method: &str, _: Value| -> Result<Value, String> {
+            assert_eq!(method, "project");
+            Ok(json!({"project": {"root": "/p", "name": "p", "ide_dir": "/p/.andy-ide"}}))
+        };
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "ide_project_info", "arguments": {}},
+        });
+        let answer = handle(&message, &ask);
+        assert_eq!(answer["result"]["isError"], false);
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("/p/.andy-ide"), "got {text:?}");
     }
 }

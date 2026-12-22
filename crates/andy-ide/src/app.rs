@@ -137,6 +137,16 @@ impl App {
             .and_then(|layout| serde_json::from_str::<DockState<Tab>>(&layout).ok())
             .unwrap_or_else(default_layout);
         complete(&mut self.dock, &self.state.hidden);
+        // The MCP server answers for the project in front, and the agent starts right below:
+        // written down here, the one door a project change goes through, because a session
+        // opened at launch asks before the window has drawn a frame, and an idle window
+        // draws no frame after a move either.
+        if let Some(mcp) = &self.state.mcp {
+            mcp.publish(
+                &self.state.terminal,
+                self.state.project.as_ref().map(|project| project.root()),
+            );
+        }
         self.put_the_agent_on_duty();
     }
 
@@ -368,12 +378,15 @@ impl App {
         // duty when the window closed) used to sit unanswered, its restored conversation and
         // its replies waiting in the queue for a panel nobody had asked to see.
         self.state.agent.pump();
-        // What the MCP server answers with: the panes as the window sees them. A copy of
-        // handles rather than of text, so it costs nothing per frame — and the answer itself
-        // does not need a frame at all (`mcp.rs`), which is what keeps a window that is
-        // minimised or on another desktop answering the agent.
+        // What the MCP server answers with: the panes as the window sees them, and the
+        // project in front. A copy of handles rather than of text, so it costs nothing per
+        // frame — and the answer itself does not need a frame at all (`mcp.rs`), which is what
+        // keeps a window that is minimised or on another desktop answering the agent.
         if let Some(mcp) = &self.state.mcp {
-            mcp.publish(&self.state.terminal);
+            mcp.publish(
+                &self.state.terminal,
+                self.state.project.as_ref().map(|project| project.root()),
+            );
         }
 
         // The menu band is a step darker than the panels under it, the way a window's own menu
@@ -1568,6 +1581,49 @@ mod tests {
                 .iter()
                 .any(|cause| cause.file.ends_with("agent.rs") && cause.line != 0),
             "the worker asked the window for a frame, and the window did not hear it"
+        );
+    }
+
+    #[test]
+    fn the_mcp_server_answers_the_project_in_front_before_any_frame() {
+        // The agent asks which project is current at the start of a conversation, and a
+        // session opened at launch does so before the window has drawn a frame; a move to
+        // another project happens in a frame whose own publish still names the project being
+        // left, and an idle window draws no second one. So the project is written into the
+        // server where a project is put in front, not only on the frame.
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let server = crate::mcp::McpServer::on_loopback(crate::terminals::View::default());
+        let mut app = App::with_config_dir_and_lock(
+            config.path().to_path_buf(),
+            Some(project.path().to_path_buf()),
+            None,
+            None,
+            Some(server),
+        );
+
+        let answer = crate::mcp::call_tool(
+            app.state.mcp.as_ref().expect("the server is in hand"),
+            "ide_project_info",
+            serde_json::json!({}),
+        );
+        assert_eq!(
+            answer["project"]["root"],
+            project.path().canonicalize().unwrap().display().to_string(),
+            "the project in front at launch was not answered: {answer}"
+        );
+
+        app.switch_project(other.path(), 0.0);
+        let answer = crate::mcp::call_tool(
+            app.state.mcp.as_ref().expect("the server is in hand"),
+            "ide_project_info",
+            serde_json::json!({}),
+        );
+        assert_eq!(
+            answer["project"]["root"],
+            other.path().canonicalize().unwrap().display().to_string(),
+            "the project put in front was not answered: {answer}"
         );
     }
 
