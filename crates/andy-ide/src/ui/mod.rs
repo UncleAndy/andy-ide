@@ -100,7 +100,7 @@ pub(crate) fn tab_band(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut 
 
 /// One tab of a panel's own strip, drawn the way the dock draws its tabs: rounded at the top and
 /// square where it meets the strip's hairline, outlined; the tab in front is filled with the paper
-/// colour and its text is strong, the others stand in the tab colour with their text dimmed, and
+/// colour and its text is strong and underlined, the others stand in the tab colour with their text dimmed, and
 /// the tab under the pointer lifts to the hover colour.
 ///
 /// `close` is the glyph and the tooltip of the cross at the tab's right end, when the tab has
@@ -116,7 +116,7 @@ pub(crate) fn inner_tab(
 ) -> (egui::Response, bool) {
     let visuals = ui.visuals().clone();
     let text = if selected {
-        egui::RichText::new(label).strong()
+        egui::RichText::new(label).strong().underline()
     } else {
         egui::RichText::new(label).weak()
     };
@@ -331,9 +331,12 @@ impl Tab {
     }
 }
 
-/// Draws the dock's tabs against the application state.
+/// Draws the dock's tabs against the application state. The active tab — the one whose panel
+/// is in front — gets the strong, underlined title; every other tab keeps the plain one.
+/// The active tab is passed in because the dock knows the answer only while it draws the bar.
 pub struct Viewer<'a> {
     pub state: &'a mut AppState,
+    pub active_tab: Option<Tab>,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -344,7 +347,12 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn title(&mut self, tab: &mut Tab) -> WidgetText {
-        tab.title().into()
+        let title = tab.title();
+        if self.active_tab == Some(*tab) {
+            egui::RichText::new(title).strong().underline().into()
+        } else {
+            title.into()
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
@@ -455,7 +463,10 @@ mod tests {
         // A panel is a place in the window, not a document: putting one away must not need a trip
         // through the menu, and the cross is where a person looks for it.
         let (_config, mut state) = state();
-        let viewer = Viewer { state: &mut state };
+        let viewer = Viewer {
+            state: &mut state,
+            active_tab: None,
+        };
         for tab in Tab::ALL {
             assert!(viewer.is_closeable(&tab), "{} has no cross", tab.title());
         }
@@ -467,7 +478,10 @@ mod tests {
         // conversation keeps its words, and the repository keeps its changes. The panel is
         // written down as put away, which is what the menu ticks and the next launch read.
         let (_config, mut state) = state();
-        let mut viewer = Viewer { state: &mut state };
+        let mut viewer = Viewer {
+            state: &mut state,
+            active_tab: None,
+        };
         let answer = viewer.on_close(&mut Tab::Terminal);
         assert!(
             matches!(
@@ -495,7 +509,10 @@ mod tests {
         // scrolls what it holds itself therefore had a bar with nothing to do — a full-width thumb over
         // content that fitted. The tabs whose panels scroll only downwards keep the way across.
         let (_config, mut state) = state();
-        let viewer = Viewer { state: &mut state };
+        let viewer = Viewer {
+            state: &mut state,
+            active_tab: None,
+        };
         for tab in [
             Tab::Editor,
             Tab::Projects,

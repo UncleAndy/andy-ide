@@ -456,8 +456,19 @@ impl App {
             // the viewer holds the state for the rest of the panel.
             let theme = self.state.config.theme;
             let tabs_height = self.state.config.tabs_height;
+            // The dock knows which tab is in front only while it draws the bar, so the active
+            // tab is worked out here: the focused leaf's active tab. It is passed to the
+            // viewer so that tab gets the strong, underlined title, the way the tabs of a
+            // panel do.
+            let active_tab = self.dock.focused_leaf().and_then(|npath| {
+                self.dock
+                    .leaf(npath)
+                    .ok()
+                    .and_then(|leaf| leaf.tabs().get(leaf.active.0).copied())
+            });
             let mut viewer = Viewer {
                 state: &mut self.state,
+                active_tab,
             };
             // The body of a tab keeps four points of margin on every side of its own
             // (`egui_stack::TabBodyStyle`, `Margin::same(4)`), and at the bottom that margin is blank
