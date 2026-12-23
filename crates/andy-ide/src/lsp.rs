@@ -944,7 +944,9 @@ mod highlight_tests {
             "the first question was not given the usual patience: {timeouts:?}"
         );
         assert!(
-            timeouts[1..].iter().all(|timeout| *timeout == Duration::from_secs(2)),
+            timeouts[1..]
+                .iter()
+                .all(|timeout| *timeout == Duration::from_secs(2)),
             "the re-asks were not the short probes: {timeouts:?}"
         );
         assert!(spots.is_empty() && !failed && loaded);
