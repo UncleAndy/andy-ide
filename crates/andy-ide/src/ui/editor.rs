@@ -80,11 +80,19 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
-    let changed = match state.active_buffer_mut() {
-        Some(buffer) => view::ui(ui, buffer, palette, font, &marks),
-        None => false,
+    // Read before the buffer is borrowed: both live on the state.
+    let fix_available = state.fix_available;
+    let (changed, fix_clicked) = match state.active_buffer_mut() {
+        Some(buffer) => {
+            let fix_line = fix_available.then(|| buffer.line_col().0);
+            view::ui(ui, buffer, palette, font, &marks, fix_line)
+        }
+        None => (false, false),
     };
     if changed {
         state.sync_dirty();
+    }
+    if fix_clicked {
+        state.show_probed_fixes();
     }
 }

@@ -650,6 +650,9 @@ impl App {
         if let Some(wait) = self.state.track_highlights(now) {
             ui.ctx().request_repaint_after(wait);
         }
+        if let Some(wait) = self.state.track_fixes(now) {
+            ui.ctx().request_repaint_after(wait);
+        }
         // The card is not drawn under a dialog at all: its area is a layer of its own, above the modal,
         // and a layer that is there for a frame is a layer that takes the click meant for a switch.
         if !self.state.a_dialog_is_open() {

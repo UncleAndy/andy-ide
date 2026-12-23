@@ -409,6 +409,17 @@ pub struct AppState {
     /// already behind answers none of them — the uses stay unmarked for as long as it is asked.
     highlight_failed: bool,
     highlight_failed_at: Option<f64>,
+    /// The caret whose fixes were last probed for, and whether the server has any there.
+    ///
+    /// The probe runs only while a server is already up: the lightbulb is decoration, and a
+    /// server is not started for decoration alone — the same rule as the highlights.
+    fix_key: Option<(PathBuf, usize)>,
+    fix_asked: Option<(PathBuf, usize)>,
+    fix_since: f64,
+    /// The fixes the server offered at the probed caret, kept so the lightbulb opens them
+    /// without asking the question a second time.
+    pub(crate) fix_probe: Vec<crate::lsp::Fix>,
+    pub(crate) fix_available: bool,
     /// When the parameters of the call were last asked about, so that an empty answer is not
     /// followed by the same question in the very next frame.
     signature_asked_at: Option<f64>,
@@ -530,6 +541,11 @@ impl AppState {
             highlight_since: 0.0,
             highlight_failed: false,
             highlight_failed_at: None,
+            fix_key: None,
+            fix_asked: None,
+            fix_since: 0.0,
+            fix_probe: Vec::new(),
+            fix_available: false,
             signature_asked_at: None,
             zoom_changed_at: 0.0,
             saved_font_size,
@@ -1558,8 +1574,62 @@ impl AppState {
         }
         self.status = format!("looking for fixes in {}", display_name(&path));
         if let Some(lsp) = &self.lsp {
-            lsp.send(crate::lsp::Job::CodeActions { path, position });
+            lsp.send(crate::lsp::Job::CodeActions {
+                path,
+                position,
+                probe: false,
+            });
         }
+    }
+
+    /// Opens the fixes the lightbulb probe already found at the caret.
+    pub fn show_probed_fixes(&mut self) {
+        if !self.fix_probe.is_empty() {
+            self.fixes.present(self.fix_probe.clone());
+        }
+    }
+
+    /// Asks the server, once the caret has rested, whether it has fixes there,
+    /// so the gutter can show a lightbulb.
+    ///
+    /// Mirrors `track_highlights`: a question per key press would queue in front
+    /// of the next real request, and a server that is not running yet is not
+    /// started for decoration alone.
+    pub fn track_fixes(&mut self, now: f64) -> Option<std::time::Duration> {
+        const DELAY: f64 = 0.12;
+
+        let Some(buffer) = self.active_buffer() else {
+            self.fix_key = None;
+            self.fix_asked = None;
+            self.fix_probe.clear();
+            self.fix_available = false;
+            return None;
+        };
+        let key = (buffer.path.clone(), buffer.caret_byte());
+        if self.fix_key.as_ref() != Some(&key) {
+            self.fix_key = Some(key);
+            self.fix_since = now;
+            self.fix_probe.clear();
+            self.fix_available = false;
+            return Some(std::time::Duration::from_secs_f64(DELAY));
+        }
+        if self.fix_asked.as_ref() == self.fix_key.as_ref() || self.lsp.is_none() {
+            return None;
+        }
+        if now - self.fix_since < DELAY {
+            return Some(std::time::Duration::from_secs_f64(DELAY - (now - self.fix_since)));
+        }
+        let (path, caret) = self.fix_key.clone()?;
+        let buffer = self.active_buffer()?;
+        let position = ide_lsp::byte_to_position(buffer.text(), caret);
+        let lsp = self.lsp.as_ref()?;
+        lsp.send(crate::lsp::Job::CodeActions {
+            path,
+            position,
+            probe: true,
+        });
+        self.fix_asked = self.fix_key.clone();
+        None
     }
 
     /// Applies the fix the user picked from the list.
@@ -3187,7 +3257,24 @@ impl AppState {
                     self.status = format!("could not format {}", display_name(&path));
                 }
             }
-            crate::lsp::Outcome::CodeActions { path, actions, .. } => {
+            crate::lsp::Outcome::CodeActions {
+                path,
+                actions,
+                probe,
+            } => {
+                if probe {
+                    // An answer about a caret the person has already left is not
+                    // the answer for the place they stand in now.
+                    let current = self.active_buffer().and_then(|buffer| {
+                        (buffer.path == path).then_some((path.clone(), buffer.caret_byte()))
+                    });
+                    if current.as_ref() != self.fix_key.as_ref() {
+                        return;
+                    }
+                    self.fix_probe = actions;
+                    self.fix_available = !self.fix_probe.is_empty();
+                    return;
+                }
                 if actions.is_empty() {
                     self.status = format!("no fixes for {}", display_name(&path));
                     return;

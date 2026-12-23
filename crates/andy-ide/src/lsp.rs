@@ -93,9 +93,13 @@ pub enum Job {
         path: PathBuf,
     },
     /// The fixes the server offers at `position`.
+    ///
+    /// A `probe` asks only whether any fix exists at the caret, so the editor
+    /// can show a lightbulb; an explicit request opens the list of fixes.
     CodeActions {
         path: PathBuf,
         position: Position,
+        probe: bool,
     },
     /// The outline of one file.
     Symbols {
@@ -184,6 +188,8 @@ pub enum Outcome {
     CodeActions {
         path: PathBuf,
         actions: Vec<Fix>,
+        /// The answer to a lightbulb probe: it fills the indicator, it does not open the list.
+        probe: bool,
     },
     /// The outline of one file, as the server nested it.
     Symbols {
@@ -944,10 +950,11 @@ fn apply(
             Ok(edits) => Outcome::Formatted { path, edits },
             Err(error) => Outcome::Failed(format!("{error:#}")),
         }),
-        Job::CodeActions { path, position } => Some(match session.code_actions(&path, position) {
+        Job::CodeActions { path, position, probe } => Some(match session.code_actions(&path, position) {
             Ok(actions) => Outcome::CodeActions {
                 path,
                 actions: fixes(actions),
+                probe,
             },
             Err(error) => Outcome::Failed(format!("{error:#}")),
         }),

@@ -29,14 +29,17 @@ const CARET_WIDTH: f32 = 1.5;
 /// caret cannot strobe in step with a 60 Hz repaint.
 const CARET_BLINK: f64 = 0.53;
 
-/// Draws the buffer and handles its input. Returns true when the text changed.
+/// Draws the buffer and handles its input. Returns whether the text changed and
+/// whether the lightbulb in the gutter was clicked: the line it stands on, when
+/// the server has fixes at the caret, is `fix_line`.
 pub fn ui(
     ui: &mut Ui,
     buffer: &mut EditorBuffer,
     palette: EditorPalette,
     font: FontId,
     marks: &[LineMark],
-) -> bool {
+    fix_line: Option<usize>,
+) -> (bool, bool) {
     let (char_w, row_h) = ui
         .ctx()
         .fonts_mut(|fonts| (fonts.glyph_width(&font, ' '), fonts.row_height(&font)));
@@ -44,6 +47,7 @@ pub fn ui(
     let row_h = row_h.max(1.0);
 
     let mut changed = false;
+    let mut fix_clicked = false;
 
     let line_count = buffer.line_count().max(1);
     let content = Vec2::new(
@@ -311,6 +315,18 @@ pub fn ui(
             last_line,
             marks,
         );
+        // The lightbulb stands at the left of the gutter on the caret's line, over the
+        // margin marks' stripe: fixes exist at the caret, and a click opens them.
+        if let Some(line) = fix_line.filter(|line| *line >= first_line && *line < last_line) {
+            let bulb = Rect::from_min_size(
+                Pos2::new(origin.x + 2.0, origin.y + line as f32 * row_h),
+                Vec2::new(20.0, row_h),
+            );
+            fix_clicked |= ui
+                .put(bulb, egui::Button::new("💡"))
+                .on_hover_text("Quick fix")
+                .clicked();
+        }
         let paint_ctx = || PaintCtx {
             painter: &painter,
             palette,
@@ -451,7 +467,7 @@ pub fn ui(
         }
     });
 
-    changed
+    (changed, fix_clicked)
 }
 
 /// Decides whether the view should follow the caret this frame.
