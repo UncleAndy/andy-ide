@@ -1977,25 +1977,28 @@ fn tool_call_event(
     raw_input: Option<&serde_json::Value>,
     raw_output: Option<&serde_json::Value>,
 ) -> Event {
+    let kind_name = kind
+        .map(|kind| format!("{kind:?}").to_lowercase())
+        .unwrap_or_default();
     Event::ToolCall {
         id,
         title,
         status,
-        kind: kind
-            .map(|kind| format!("{kind:?}").to_lowercase())
-            .unwrap_or_default(),
-        detail: tool_call_detail(content, raw_input, raw_output),
+        kind: kind_name.clone(),
+        detail: tool_call_detail(&kind_name, content, raw_input, raw_output),
     }
 }
 
 /// The detail of a tool call, in the order it happened: what it was given, what it produced,
 /// what it came back with. Each piece is capped, so one runaway command cannot fill the panel.
 fn tool_call_detail(
+    kind: &str,
     content: Option<&[ToolCallContent]>,
     raw_input: Option<&serde_json::Value>,
     raw_output: Option<&serde_json::Value>,
 ) -> Vec<String> {
     let mut detail = Vec::new();
+    let mut have_command = false;
     if let Some(input) = raw_input {
         // The full runnable command first: the one-line header truncates it, and the
         // input dump below buries it in JSON. The command is the first thing the
@@ -2003,6 +2006,7 @@ fn tool_call_detail(
         if let Some(command) = runnable_command_of(input) {
             detail.push("command".to_owned());
             detail.push(capped(&command));
+            have_command = true;
         }
         detail.push("input".to_owned());
         detail.push(capped(&json_lines(input)));
@@ -2012,6 +2016,21 @@ fn tool_call_detail(
             match block {
                 ToolCallContent::Content(block) => {
                     if let Some(text) = text_of(&block.content) {
+                        // Some agents carry no input at all and put the command in
+                        // the first content block as a shell prompt line: Hermes
+                        // sends terminal calls with no `raw_input`, only
+                        // `"$ <command>"` as content. Lift it out as the command,
+                        // or the detail never shows what was run.
+                        if !have_command
+                            && kind == "execute"
+                            && let Some(command) = text.strip_prefix("$ ")
+                            && !command.trim().is_empty()
+                        {
+                            detail.push("command".to_owned());
+                            detail.push(capped(command.trim()));
+                            have_command = true;
+                            continue;
+                        }
                         detail.push(capped(&text));
                     }
                 }
@@ -2215,6 +2234,7 @@ mod tests {
             TextContent::new("cargo test passed"),
         )))];
         let detail = tool_call_detail(
+            "execute",
             Some(&content),
             Some(&serde_json::json!({"command": "cargo test"})),
             Some(&serde_json::json!({"exit_code": 0})),
@@ -2239,6 +2259,7 @@ mod tests {
         // A command split over `command` and `args` is joined, quoted where a shell
         // would split it, and leads the detail the same way.
         let split = tool_call_detail(
+            "execute",
             None,
             Some(&serde_json::json!({
                 "command": "git log",
@@ -2250,12 +2271,32 @@ mod tests {
         assert_eq!(split[1], "git log --oneline '--grep=hello world'");
         // An input naming no command starts with the input dump, as before.
         assert_eq!(
-            tool_call_detail(None, Some(&serde_json::json!({"path": "a.rs"})), None)[0],
+            tool_call_detail(
+                "edit",
+                None,
+                Some(&serde_json::json!({"path": "a.rs"})),
+                None
+            )[0],
             "input"
         );
 
         // A call that has only started carries no detail yet.
-        assert!(tool_call_detail(None, None, None).is_empty());
+        assert!(tool_call_detail("execute", None, None, None).is_empty());
+
+        // An agent that sends no input at all carries the command as a shell
+        // prompt in the first content block, and it still leads the detail.
+        let prompt = vec![ToolCallContent::Content(Content::new(ContentBlock::Text(
+            TextContent::new("$ cargo test -- --nocapture".to_owned()),
+        )))];
+        let prompted = tool_call_detail("execute", Some(&prompt), None, None);
+        assert_eq!(prompted[0], "command");
+        assert_eq!(
+            prompted[1], "cargo test -- --nocapture",
+            "the prompt line was not lifted out as the command: {prompted:?}"
+        );
+        // A prompt line in a call that is not execution stays plain text.
+        let other = tool_call_detail("read", Some(&prompt), None, None);
+        assert_eq!(other[0], "$ cargo test -- --nocapture");
         assert_eq!(diff_counts(&Some("a\nb".to_owned()), "a\nc"), (1, 1));
     }
 

@@ -1691,33 +1691,45 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                     // Unindented, so the detail runs the full width of the
                                     // panel: the header keeps its place, and the frame
                                     // below leaves a small margin around the text.
+                                    // The salt carries the call's own id, not only
+                                    // its place: places renumber when lines are
+                                    // inserted, and two headers on one id is what
+                                    // egui paints red over the transcript.
                                     egui::CollapsingHeader::new(label)
-                                        .id_salt(("tool-call", index))
+                                        .id_salt(("tool-call", index, call.id.as_str()))
                                         .default_open(false)
                                         .show_unindented(ui, |ui| {
-                                            egui::Frame::group(ui.style())
-                                                .fill(detail_fill(ui))
-                                                .stroke(egui::Stroke::new(
-                                                    1.0,
-                                                    ui.visuals()
-                                                        .widgets
-                                                        .noninteractive
-                                                        .bg_stroke
-                                                        .color,
-                                                ))
-                                                .corner_radius(4)
-                                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                                .show(ui, |ui| {
-                                                    // Full width, and no inner scroll: the frame
-                                                    // takes the room it needs and the transcript
-                                                    // scrolls as a whole. A frame left to size
-                                                    // itself to its longest line stops short
-                                                    // of the panel's edge.
-                                                    ui.set_width(ui.available_width());
-                                                    for piece in &call.detail {
-                                                        ui.monospace(piece);
-                                                    }
-                                                });
+                                            ui.push_id(
+                                                egui::Id::new((
+                                                    "tool-call-detail",
+                                                    call.id.as_str(),
+                                                )),
+                                                |ui| {
+                                                    egui::Frame::group(ui.style())
+                                                        .fill(detail_fill(ui))
+                                                        .stroke(egui::Stroke::new(
+                                                            1.0,
+                                                            ui.visuals()
+                                                                .widgets
+                                                                .noninteractive
+                                                                .bg_stroke
+                                                                .color,
+                                                        ))
+                                                        .corner_radius(4)
+                                                        .inner_margin(egui::Margin::symmetric(8, 6))
+                                                        .show(ui, |ui| {
+                                                            // Full width, and no inner scroll: the frame
+                                                            // takes the room it needs and the transcript
+                                                            // scrolls as a whole. A frame left to size
+                                                            // itself to its longest line stops short
+                                                            // of the panel's edge.
+                                                            ui.set_width(ui.available_width());
+                                                            for piece in &call.detail {
+                                                                ui.monospace(piece);
+                                                            }
+                                                        });
+                                                },
+                                            );
                                         });
                                     if call.running {
                                         ui.ctx().request_repaint();
