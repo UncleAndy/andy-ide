@@ -889,7 +889,7 @@ fn words_of<'a>(mut options: impl Iterator<Item = (&'a str, &'a str)>, value: &s
 /// detail in rarely carries the input again — replacing the detail
 /// wholesale dropped the command the person opened the detail for.
 fn merge_detail(old: &[String], new: Vec<String>) -> Vec<String> {
-    if old.len() >= 2 && old[0] == "command" && new.first().map_or(true, |head| head != "command") {
+    if old.len() >= 2 && old[0] == "command" && new.first().is_none_or(|head| head != "command") {
         let mut merged = vec![old[0].clone(), old[1].clone()];
         merged.extend(new);
         merged
