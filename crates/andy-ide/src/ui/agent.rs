@@ -1725,7 +1725,11 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                                             // of the panel's edge.
                                                             ui.set_width(ui.available_width());
                                                             for piece in &call.detail {
-                                                                ui.monospace(piece);
+                                                                for line in
+                                                                    detail_piece_lines(piece)
+                                                                {
+                                                                    ui.monospace(line);
+                                                                }
                                                             }
                                                         });
                                                 },
@@ -1773,6 +1777,28 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
 /// The fill of a tool call's detail: the theme's code background, black in the dark
 /// theme, where a terminal's output stands on black by default. The light theme
 /// keeps the code token, so the area stays in the colour scheme either way.
+/// The lines a detail piece draws as: the section headings get a colon and
+/// a blank line around them, so the command and the result read as sections
+/// of the block rather than as more of the same text.
+fn detail_piece_lines(piece: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in piece.split('\n') {
+        if line == "command" {
+            lines.push("command:".to_owned());
+            lines.push(String::new());
+        } else if line.eq_ignore_ascii_case("terminal result") {
+            lines.push(String::new());
+            lines.push(format!("{line}:"));
+        } else if line.starts_with("- **exit_code:**") {
+            lines.push(String::new());
+            lines.push(line.to_owned());
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    lines
+}
+
 fn detail_fill(ui: &egui::Ui) -> egui::Color32 {
     if ui.visuals().dark_mode {
         egui::Color32::BLACK
@@ -2593,5 +2619,18 @@ mod clock_tests {
         for (took, wanted) in cases {
             assert_eq!(clock_time(took), wanted, "для {took:?}");
         }
+    }
+
+    /// The detail's headings are sections: `command` gains a colon and a
+    /// blank line after it, `terminal result` a colon and a blank line
+    /// before it, and the exit-code line a blank line before it.
+    #[test]
+    fn detail_headings_get_colons_and_blank_lines() {
+        assert_eq!(detail_piece_lines("command"), vec!["command:", ""]);
+        assert_eq!(
+            detail_piece_lines("running\nterminal result\n- **exit_code:** 0"),
+            vec!["running", "", "terminal result:", "", "- **exit_code:** 0"]
+        );
+        assert_eq!(detail_piece_lines("plain text"), vec!["plain text"]);
     }
 }
