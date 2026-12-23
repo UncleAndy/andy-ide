@@ -1789,6 +1789,7 @@ fn detail_piece_lines(piece: &str) -> Vec<String> {
         } else if line.eq_ignore_ascii_case("terminal result") {
             lines.push(String::new());
             lines.push(format!("{line}:"));
+            lines.push(String::new());
         } else if line.starts_with("- **exit_code:**") {
             lines.push(String::new());
             lines.push(line.to_owned());
@@ -2629,7 +2630,7 @@ mod clock_tests {
         assert_eq!(detail_piece_lines("command"), vec!["command:", ""]);
         assert_eq!(
             detail_piece_lines("running\nterminal result\n- **exit_code:** 0"),
-            vec!["running", "", "terminal result:", "", "- **exit_code:** 0"]
+            vec!["running", "", "terminal result:", "", "", "- **exit_code:** 0"]
         );
         assert_eq!(detail_piece_lines("plain text"), vec!["plain text"]);
     }
