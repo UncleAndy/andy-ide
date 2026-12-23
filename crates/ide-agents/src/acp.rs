@@ -1979,7 +1979,9 @@ fn tool_call_event(
         id,
         title,
         status,
-        kind: kind.map(|kind| format!("{kind:?}").to_lowercase()).unwrap_or_default(),
+        kind: kind
+            .map(|kind| format!("{kind:?}").to_lowercase())
+            .unwrap_or_default(),
         detail: tool_call_detail(content, raw_input, raw_output),
     }
 }
@@ -1993,6 +1995,13 @@ fn tool_call_detail(
 ) -> Vec<String> {
     let mut detail = Vec::new();
     if let Some(input) = raw_input {
+        // The full runnable command first: the one-line header truncates it, and the
+        // input dump below buries it in JSON. The command is the first thing the
+        // panel owes the person who opened the detail.
+        if let Some(command) = runnable_command_of(input) {
+            detail.push("command".to_owned());
+            detail.push(capped(&command));
+        }
         detail.push("input".to_owned());
         detail.push(capped(&json_lines(input)));
     }
@@ -2025,6 +2034,64 @@ fn tool_call_detail(
     detail
 }
 
+/// The runnable command an input carries, in the shapes agents use: a bare string, a
+/// `command` or `cmd` string, a `command`/`args` list, or a `command` with `args`
+/// beside it. `None` when the input names no command — the detail then starts with
+/// the input dump, as before.
+fn runnable_command_of(input: &serde_json::Value) -> Option<String> {
+    match input {
+        serde_json::Value::String(command) if !command.trim().is_empty() => Some(command.clone()),
+        serde_json::Value::Object(fields) => {
+            let mut parts: Vec<String> = Vec::new();
+            for key in ["command", "cmd"] {
+                if let Some(value) = fields.get(key) {
+                    match value {
+                        serde_json::Value::String(command) if !command.trim().is_empty() => {
+                            parts.push(command.clone());
+                        }
+                        serde_json::Value::Array(items) => {
+                            parts.extend(
+                                items
+                                    .iter()
+                                    .filter_map(|item| item.as_str().map(shell_quote)),
+                            );
+                        }
+                        _ => {}
+                    }
+                    if !parts.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if let Some(serde_json::Value::Array(items)) = fields.get("args") {
+                parts.extend(items.iter().map(|item| match item {
+                    serde_json::Value::String(arg) => shell_quote(arg),
+                    other => other.to_string(),
+                }));
+            }
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join(" "))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// One argument as it would be typed: quoted only when a shell would split it.
+fn shell_quote(arg: &str) -> String {
+    if arg.is_empty()
+        || arg.chars().any(|c| {
+            c.is_whitespace() || c == '\'' || c == '"' || c == '$' || c == '`' || c == '\\'
+        })
+    {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    } else {
+        arg.to_owned()
+    }
+}
+
 /// A JSON value as the panel reads it: pretty when that reads better, the value itself when it
 /// is a string, and the compact form when neither is.
 fn json_lines(value: &serde_json::Value) -> String {
@@ -2036,11 +2103,7 @@ fn json_lines(value: &serde_json::Value) -> String {
 
 /// How many lines a diff added and removed, by set difference of the two texts' lines.
 fn diff_counts(old: &Option<String>, new: &str) -> (usize, usize) {
-    let old_lines: std::collections::HashSet<&str> = old
-        .as_deref()
-        .unwrap_or("")
-        .lines()
-        .collect();
+    let old_lines: std::collections::HashSet<&str> = old.as_deref().unwrap_or("").lines().collect();
     let new_lines: std::collections::HashSet<&str> = new.lines().collect();
     (
         new_lines.difference(&old_lines).count(),
@@ -2154,11 +2217,40 @@ mod tests {
             Some(&serde_json::json!({"command": "cargo test"})),
             Some(&serde_json::json!({"exit_code": 0})),
         );
-        assert_eq!(detail[0], "input");
-        assert!(detail[1].contains("cargo test"), "the input is missing: {detail:?}");
-        assert_eq!(detail[2], "cargo test passed");
-        assert_eq!(detail[3], "output");
-        assert!(detail[4].contains("exit_code"), "the output is missing: {detail:?}");
+        assert_eq!(detail[0], "command");
+        assert_eq!(
+            detail[1], "cargo test",
+            "the full command leads the detail: {detail:?}"
+        );
+        assert_eq!(detail[2], "input");
+        assert!(
+            detail[3].contains("cargo test"),
+            "the input is missing: {detail:?}"
+        );
+        assert_eq!(detail[4], "cargo test passed");
+        assert_eq!(detail[5], "output");
+        assert!(
+            detail[6].contains("exit_code"),
+            "the output is missing: {detail:?}"
+        );
+
+        // A command split over `command` and `args` is joined, quoted where a shell
+        // would split it, and leads the detail the same way.
+        let split = tool_call_detail(
+            None,
+            Some(&serde_json::json!({
+                "command": "git log",
+                "args": ["--oneline", "--grep=hello world"],
+            })),
+            None,
+        );
+        assert_eq!(split[0], "command");
+        assert_eq!(split[1], "git log --oneline '--grep=hello world'");
+        // An input naming no command starts with the input dump, as before.
+        assert_eq!(
+            tool_call_detail(None, Some(&serde_json::json!({"path": "a.rs"})), None)[0],
+            "input"
+        );
 
         // A call that has only started carries no detail yet.
         assert!(tool_call_detail(None, None, None).is_empty());

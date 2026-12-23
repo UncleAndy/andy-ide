@@ -1688,16 +1688,34 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                     } else {
                                         format!("  {at}  ↳ {}{elapsed}", call.header)
                                     };
+                                    // Unindented, so the detail runs the full width of the
+                                    // panel: the header is the only thing that keeps the
+                                    // indent, and the frame below leaves a small margin
+                                    // around the text instead.
                                     egui::CollapsingHeader::new(label)
                                         .id_salt(("tool-call", index))
                                         .default_open(false)
-                                        .show(ui, |ui| {
-                                            egui::ScrollArea::vertical()
-                                                .max_height(300.0)
+                                        .show_unindented(ui, |ui| {
+                                            egui::Frame::group(ui.style())
+                                                .fill(detail_fill(ui))
+                                                .stroke(egui::Stroke::new(
+                                                    1.0,
+                                                    ui.visuals()
+                                                        .widgets
+                                                        .noninteractive
+                                                        .bg_stroke
+                                                        .color,
+                                                ))
+                                                .corner_radius(4)
+                                                .inner_margin(egui::Margin::symmetric(8, 6))
                                                 .show(ui, |ui| {
-                                                    for piece in &call.detail {
-                                                        ui.monospace(piece);
-                                                    }
+                                                    egui::ScrollArea::vertical()
+                                                        .max_height(300.0)
+                                                        .show(ui, |ui| {
+                                                            for piece in &call.detail {
+                                                                ui.monospace(piece);
+                                                            }
+                                                        });
                                                 });
                                         });
                                     if call.running {
@@ -1736,6 +1754,17 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
         // needs, and the check about the wrap reads it because a bar a few words wide is the one
         // thing the eye is worse at than a figure.
         state.agent.transcript_extent = (shown.content_size, shown.inner_rect.size());
+    }
+}
+
+/// The fill of a tool call's detail: the theme's code background, black in the dark
+/// theme, where a terminal's output stands on black by default. The light theme
+/// keeps the code token, so the area stays in the colour scheme either way.
+fn detail_fill(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::BLACK
+    } else {
+        ui.visuals().code.bg_color
     }
 }
 
