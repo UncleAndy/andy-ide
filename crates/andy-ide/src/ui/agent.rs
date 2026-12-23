@@ -1700,7 +1700,7 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                         .default_open(false)
                                         .show_unindented(ui, |ui| {
                                             ui.push_id(
-                                                egui::Id::new((
+                                                egui::Id::unique((
                                                     "tool-call-detail",
                                                     call.id.as_str(),
                                                 )),
