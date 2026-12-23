@@ -562,11 +562,30 @@ fn highlights_until_loaded(
     };
 
     if warm {
-        // A loaded server answers a question, or refuses it; an empty answer is the answer.
-        return match ask(ide_lsp::REQUEST_TIMEOUT) {
-            Ok(highlights) => (false, spots_of(highlights), true),
-            Err(_) => (true, Vec::new(), true),
-        };
+        // "Warm" only means some question was answered, and documentSymbol answers from the
+        // file's syntax before the index is in — so an empty answer here may still be
+        // "not yet", not "used nowhere". Ask again a few times before believing it; a
+        // refusal ends the question at once, as it does for a cold server.
+        match ask(ide_lsp::REQUEST_TIMEOUT) {
+            Ok(highlights) if !highlights.is_empty() => {
+                return (false, spots_of(highlights), true);
+            }
+            Ok(_) => {}
+            Err(_) => return (true, Vec::new(), true),
+        }
+        for delay in [250u64, 1000, 3000] {
+            if !wait(delay) {
+                return (false, Vec::new(), true);
+            }
+            match ask(PROBE) {
+                Ok(highlights) if !highlights.is_empty() => {
+                    return (false, spots_of(highlights), true);
+                }
+                Ok(_) => {}
+                Err(_) => return (true, Vec::new(), true),
+            }
+        }
+        return (false, Vec::new(), true);
     }
 
     // The first questions of a cold server are probes: it may not have loaded its index
@@ -899,9 +918,11 @@ mod highlight_tests {
     }
 
     #[test]
-    fn a_loaded_server_is_asked_once_however_empty_the_answer() {
-        // Once the index has answered, an empty answer is the answer: a symbol used nowhere
-        // must not cost a queue of questions.
+    fn a_warm_server_asks_again_before_an_empty_answer_is_believed() {
+        // "Warm" only means some question was answered, and documentSymbol answers from the
+        // file's syntax before the index is in: an empty answer from a warm server may
+        // still be "not yet". It is asked again a few times, and only then is the empty
+        // answer believed — a symbol used nowhere must not cost more than that.
         let mut asked = 0;
         let mut timeouts = Vec::new();
         let (failed, spots, loaded) = highlights_until_loaded(
@@ -914,15 +935,41 @@ mod highlight_tests {
             |_| true,
         );
         assert_eq!(
-            asked, 1,
-            "a loaded server was asked again about an empty answer"
+            asked, 4,
+            "a warm server's empty answers were not asked again: {timeouts:?}"
         );
         assert_eq!(
             timeouts[0],
             ide_lsp::REQUEST_TIMEOUT,
-            "a loaded server was not given the usual patience: {timeouts:?}"
+            "the first question was not given the usual patience: {timeouts:?}"
+        );
+        assert!(
+            timeouts[1..].iter().all(|timeout| *timeout == Duration::from_secs(2)),
+            "the re-asks were not the short probes: {timeouts:?}"
         );
         assert!(spots.is_empty() && !failed && loaded);
+    }
+
+    #[test]
+    fn a_warm_server_that_answers_late_is_believed() {
+        // The first answer of a warm server can still be "not yet": the re-ask catches
+        // the index coming in, and the uses are marked instead of left empty.
+        let mut asked = 0;
+        let (failed, spots, loaded) = highlights_until_loaded(
+            true,
+            |_timeout| {
+                asked += 1;
+                if asked < 2 {
+                    Ok(Vec::new())
+                } else {
+                    Ok(vec![highlight(7)])
+                }
+            },
+            |_| true,
+        );
+        assert_eq!(asked, 2, "the late answer was not asked for");
+        assert!(!failed && loaded);
+        assert_eq!(spots, vec![(7, 0, 7, 3)]);
     }
 
     #[test]
