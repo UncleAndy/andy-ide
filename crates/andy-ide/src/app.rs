@@ -4233,6 +4233,8 @@ mod navigation_tests {
             path: ide_lsp::uri_to_path(&uri).unwrap(),
             lines: vec![crate::lsp::DiagnosticLine {
                 line: 2,
+                column: 4,
+                code: None,
                 message: "unused variable".to_owned(),
             }],
         });

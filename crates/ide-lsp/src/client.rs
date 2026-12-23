@@ -19,7 +19,7 @@ use lsp_types::{
     DocumentSymbol, GotoDefinitionResponse, Hover, InitializeResult, Location, Position,
     PublishDiagnosticsParams, ReferenceParams, SignatureHelp, SignatureHelpContext,
     SignatureHelpParams, SignatureHelpTriggerKind, SymbolInformation, TextDocumentIdentifier,
-    TextDocumentItem, TextDocumentPositionParams, Uri,
+    TextDocumentItem, TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier,
 };
 use serde_json::{Value, json};
 
@@ -29,6 +29,13 @@ use crate::rpc::{Incoming, Request, Response, classify};
 use crate::uri::path_to_uri;
 
 /// How long a plain request may take before the editor gives up on it.
+/// Whether a program is on the PATH the server will be started with.
+fn program_in_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|directory| directory.join(program).is_file())
+    })
+}
+
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The handshake gets longer: a cold rust-analyzer indexes the project first.
 pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(180);
@@ -418,7 +425,7 @@ impl LspSession {
         // struct still carries the deprecated root_uri, and servers want the
         // workspace folders too.
         let root_uri = path_to_uri(root);
-        let params = json!({
+        let mut params = json!({
             "processId": std::process::id() as i64,
             "rootUri": root_uri,
             "workspaceFolders": root_uri
@@ -430,6 +437,18 @@ impl LspSession {
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "references": {},
+                    // rust-analyzer answers `textDocument/codeAction` with `null` unless the client
+                    // says it can take real CodeAction objects: without `codeActionLiteralSupport` it
+                    // falls back to commands, and its assists are dropped. That is why no quick-fix
+                    // bulb appeared in any version of the server.
+                    "codeAction": {
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": {
+                                "valueSet": ["", "quickfix", "refactor", "refactor.extract",
+                                             "refactor.inline", "refactor.rewrite", "source"]
+                            }
+                        }
+                    },
                     // The window shows the parameters of the call being written, so the server is
                     // told it may answer with them. Andy asked for it: "и с подсказкой по параметрам
                     // метода". A server that is not told may stay silent.
@@ -452,6 +471,13 @@ impl LspSession {
                 "experimental": { "serverStatusNotification": true }
             }
         });
+        // rust-analyzer runs `cargo check` by default, which sees rustc's
+        // warnings but none of Clippy's: `if ready == false` and similar lints
+        // never reached the Problems panel. Point the check at Clippy when the
+        // toolchain has it; a toolchain without it keeps the default.
+        if config.name == "rust-analyzer" && program_in_path("cargo-clippy") {
+            params["initializationOptions"] = json!({ "check": { "command": "clippy" } });
+        }
         let result = process
             .request_with_timeout("initialize", Some(params), INITIALIZE_TIMEOUT)
             .context("initialize failed")?;
@@ -496,12 +522,27 @@ impl LspSession {
     pub fn did_change(&mut self, path: &Path, text: &str) -> Result<()> {
         let uri = self.uri(path)?;
         let version = self.bump(path);
+        // The version belongs inside `textDocument`: a bare `TextDocumentIdentifier`
+        // and a version on the outer object is not a valid `DidChangeTextDocumentParams`,
+        // and rust-analyzer ignored the notification — it kept reading the old text,
+        // so diagnostics and fixes never caught up with an edit.
         let params = json!({
-            "textDocument": TextDocumentIdentifier { uri },
+            "textDocument": VersionedTextDocumentIdentifier { uri, version },
             "contentChanges": [{ "text": text }],
-            "version": version,
         });
         self.process.notify("textDocument/didChange", Some(params))
+    }
+
+    /// Tells the server the file was written, with its text: a server may run
+    /// its checker on save, which is the only way rust-analyzer's `rustc`
+    /// diagnostics are refreshed after an edit.
+    pub fn did_save(&mut self, path: &Path, text: &str) -> Result<()> {
+        let uri = self.uri(path)?;
+        let params = json!({
+            "textDocument": TextDocumentIdentifier { uri },
+            "text": text,
+        });
+        self.process.notify("textDocument/didSave", Some(params))
     }
 
     pub fn did_close(&mut self, path: &Path) -> Result<()> {

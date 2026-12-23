@@ -409,17 +409,39 @@ pub struct AppState {
     /// already behind answers none of them — the uses stay unmarked for as long as it is asked.
     highlight_failed: bool,
     highlight_failed_at: Option<f64>,
-    /// The caret whose fixes were last probed for, and whether the server has any there.
+    /// The file whose diagnostic lines were last probed for fixes.
     ///
     /// The probe runs only while a server is already up: the lightbulb is decoration, and a
     /// server is not started for decoration alone — the same rule as the highlights.
-    fix_key: Option<(PathBuf, usize)>,
-    fix_asked: Option<(PathBuf, usize)>,
+    fix_path: Option<PathBuf>,
+    /// The diagnostic positions of the file in front, and which of them have
+    /// been asked about and answered. The lightbulb stands on every line with
+    /// an answer that carried a fix, whether or not the caret is there.
+    fix_positions: Vec<(u32, u32)>,
+    fix_asked: BTreeSet<(u32, u32)>,
+    fix_answered: BTreeSet<(u32, u32)>,
+    /// How many times a probe came back empty for a position: while the server
+    /// is still loading its index an empty answer is not "no fix here", so it
+    /// is asked again a moment later, up to a few times.
+    fix_empty: BTreeMap<(u32, u32), u8>,
     fix_since: f64,
-    /// The fixes the server offered at the probed caret, kept so the lightbulb opens them
-    /// without asking the question a second time.
-    pub(crate) fix_probe: Vec<crate::lsp::Fix>,
-    pub(crate) fix_available: bool,
+    fix_sent_at: f64,
+    /// The diagnostic positions of the file in front that have a fix, as
+    /// character offsets in the text. An offset keeps its place when lines
+    /// shift: a bulb follows the code it belongs to. The fixes themselves are
+    /// asked for again on a click, so an edit can never apply an old range.
+    pub(crate) fix_bulbs: BTreeSet<usize>,
+    /// The fixes the probe already got for a bulb, so a click opens the list
+    /// at once instead of making another round trip to the server. Cleared on
+    /// any text change: those edits were measured in the old text.
+    fix_cache: BTreeMap<usize, Vec<crate::lsp::Fix>>,
+    /// The text the offsets above were measured in, to move them when the text
+    /// changes before the server has had time to publish new diagnostics.
+    fix_text: String,
+    /// The last text sent to the server per open file: repeating a `didChange`
+    /// with the same text keeps resetting its diagnostics, so they never came
+    /// back after a fix.
+    sent_texts: HashMap<PathBuf, String>,
     /// When the parameters of the call were last asked about, so that an empty answer is not
     /// followed by the same question in the very next frame.
     signature_asked_at: Option<f64>,
@@ -452,6 +474,92 @@ pub struct AppState {
     /// What was last written to `workspace.json`.
     last_state: Option<WorkspaceState>,
     last_write: f64,
+}
+
+/// The first and last positions of the item or statement beginning on `line`:
+/// doc comments and attributes just above belong to it, and brackets keep the
+/// range going until they close. Used for removing a definition from the text.
+fn item_span(buffer: &EditorBuffer, line: u32) -> Option<(u32, lsp_types::Position)> {
+    let start = line as usize;
+    if start >= buffer.line_count() {
+        return None;
+    }
+    let mut first = start;
+    while first > 0 {
+        let previous = buffer.line_text(first - 1).trim();
+        if previous.starts_with("///")
+            || previous.starts_with("//!")
+            || previous.starts_with("#[")
+        {
+            first -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut depth: i32 = 0;
+    let mut end = start + 1;
+    for at in start..buffer.line_count() {
+        let text = buffer.line_text(at);
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            if ch == '/' && chars.peek() == Some(&'/') {
+                break;
+            }
+            match ch {
+                '"' => in_string = true,
+                '{' | '(' | '[' => depth += 1,
+                '}' | ')' | ']' => depth -= 1,
+                _ => {}
+            }
+        }
+        if depth <= 0 {
+            end = at + 1;
+            break;
+        }
+    }
+    let line_count = buffer.line_count();
+    let end_position = if end < line_count {
+        lsp_types::Position::new(end as u32, 0)
+    } else {
+        let last = line_count.saturating_sub(1);
+        let length = buffer.line_text(last).chars().count() as u32;
+        lsp_types::Position::new(last as u32, length)
+    };
+    Some((first as u32, end_position))
+}
+
+/// A fix that deletes the span `start_line`..`end`.
+fn removal_fix(
+    path: &Path,
+    title: &str,
+    start_line: u32,
+    end: lsp_types::Position,
+) -> crate::lsp::Fix {
+    crate::lsp::Fix {
+        title: title.to_owned(),
+        edits: vec![(
+            path.to_path_buf(),
+            vec![lsp_types::TextEdit {
+                range: lsp_types::Range {
+                    start: lsp_types::Position::new(start_line, 0),
+                    end,
+                },
+                new_text: String::new(),
+            }],
+        )],
+    }
 }
 
 impl AppState {
@@ -541,11 +649,17 @@ impl AppState {
             highlight_since: 0.0,
             highlight_failed: false,
             highlight_failed_at: None,
-            fix_key: None,
-            fix_asked: None,
+            fix_path: None,
+            fix_positions: Vec::new(),
+            fix_asked: BTreeSet::new(),
+            fix_answered: BTreeSet::new(),
+            fix_empty: BTreeMap::new(),
             fix_since: 0.0,
-            fix_probe: Vec::new(),
-            fix_available: false,
+            fix_sent_at: 0.0,
+            fix_bulbs: BTreeSet::new(),
+            fix_cache: BTreeMap::new(),
+            fix_text: String::new(),
+            sent_texts: HashMap::new(),
             signature_asked_at: None,
             zoom_changed_at: 0.0,
             saved_font_size,
@@ -1582,53 +1696,285 @@ impl AppState {
         }
     }
 
-    /// Opens the fixes the lightbulb probe already found at the caret.
-    pub fn show_probed_fixes(&mut self) {
-        if !self.fix_probe.is_empty() {
-            self.fixes.present(self.fix_probe.clone());
+    /// Opens the fixes the probe found on `line`: asks the server again at the
+    /// current position of the bulb, because the text may have moved since the
+    /// probe, and an answer measured in the old text would edit the wrong place.
+    pub fn show_fixes_for_line(&mut self, line: u32) {
+        let Some(buffer) = self.active_buffer() else {
+            return;
+        };
+        let Some(offset) = self
+            .fix_bulbs
+            .iter()
+            .copied()
+            .find(|offset| buffer.doc.char_to_line_col(*offset).0 == line as usize)
+        else {
+            return;
+        };
+        if let Some(fixes) = self.fix_cache.get(&offset)
+            && !fixes.is_empty()
+        {
+            self.fixes.present(fixes.clone());
+            return;
+        }
+        let path = buffer.path.clone();
+        let text = buffer.text().to_owned();
+        let (line, column) = buffer.doc.char_to_line_col(offset);
+        let position = lsp_types::Position::new(line as u32, column as u32);
+        // The server may still hold the text from before the edit the bulb was
+        // moved by; its answer would name ranges in that old text. Flush the
+        // current text first: the worker keeps the queue order, so the change
+        // reaches the server before the question.
+        let changed = self.sent_texts.get(&path) != Some(&text);
+        if changed {
+            self.sent_texts.insert(path.clone(), text.clone());
+        }
+        if let Some(lsp) = self.lsp.as_ref() {
+            if changed {
+                lsp.send(crate::lsp::Job::Change {
+                    path: path.clone(),
+                    text,
+                });
+            }
+            self.status = format!("looking for fixes in {}", display_name(&path));
+            lsp.send(crate::lsp::Job::CodeActions {
+                path,
+                position,
+                probe: false,
+            });
         }
     }
 
-    /// Asks the server, once the caret has rested, whether it has fixes there,
-    /// so the gutter can show a lightbulb.
+    /// Moves the lightbulbs with the text after an edit: an insertion or a
+    /// deletion before a bulb shifts its offset, and a bulb inside the changed
+    /// text is dropped — the fix it offered was about the old text.
+    fn remap_fix_bulbs(&mut self, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        let old_chars: Vec<char> = old.chars().collect();
+        let new_chars: Vec<char> = new.chars().collect();
+        let mut prefix = 0;
+        let limit = old_chars.len().min(new_chars.len());
+        while prefix < limit && old_chars[prefix] == new_chars[prefix] {
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while suffix < old_chars.len() - prefix
+            && suffix < new_chars.len() - prefix
+            && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
+        {
+            suffix += 1;
+        }
+        let old_end = old_chars.len() - suffix;
+        let delta = new_chars.len() as isize - old_chars.len() as isize;
+        let mut moved = BTreeSet::new();
+        for offset in std::mem::take(&mut self.fix_bulbs) {
+            if offset < prefix {
+                moved.insert(offset);
+            } else if offset >= old_end && offset > prefix {
+                moved.insert((offset as isize + delta) as usize);
+            }
+        }
+        self.fix_bulbs = moved;
+        self.fix_cache.clear();
+    }
+
+    /// The fixes the editor knows how to make but the server does not:
+    /// rustc reports E0428 (a duplicate definition) without a suggestion, and
+    /// `dead_code` / unused warnings come with no quick fix from rust-analyzer,
+    /// yet removing the item or silencing the lint is exactly what is wanted.
+    fn add_own_fixes(&self, path: &Path, line: u32, actions: &mut Vec<crate::lsp::Fix>) {
+        let Some(diagnostics) = self.diagnostics.get(path) else {
+            return;
+        };
+        let Some(buffer) = self.buffer_for(path) else {
+            return;
+        };
+        let on_line: Vec<&crate::lsp::DiagnosticLine> =
+            diagnostics.iter().filter(|d| d.line == line).collect();
+        for diagnostic in on_line {
+            let code = diagnostic.code.as_deref();
+            if code == Some("E0428") {
+                let title = if diagnostic.message.contains("defined multiple times") {
+                    "Remove duplicate definition"
+                } else if diagnostic.message.contains("previous definition") {
+                    "Remove previous definition"
+                } else {
+                    "Remove this definition"
+                };
+                if let Some((first, end_position)) = item_span(buffer, diagnostic.line)
+                    && !actions.iter().any(|action| action.title == title)
+                {
+                    actions.push(removal_fix(path, title, first, end_position));
+                }
+                continue;
+            }
+            let allow = match code {
+                Some("dead_code") => Some("dead_code"),
+                Some("unused_imports") => Some("unused_imports"),
+                Some("unused_variables") => Some("unused_variables"),
+                _ => None,
+            };
+            let Some(allow) = allow else {
+                continue;
+            };
+            let title = format!("Add `#[allow({allow})]`");
+            if !actions.iter().any(|action| action.title == title) {
+                let at = diagnostic.line as usize;
+                let indent: String = buffer
+                    .line_text(at)
+                    .chars()
+                    .take_while(|ch| *ch == ' ' || *ch == '\t')
+                    .collect();
+                actions.push(crate::lsp::Fix {
+                    title,
+                    edits: vec![(
+                        path.to_path_buf(),
+                        vec![lsp_types::TextEdit {
+                            range: lsp_types::Range {
+                                start: lsp_types::Position::new(at as u32, 0),
+                                end: lsp_types::Position::new(at as u32, 0),
+                            },
+                            new_text: format!("{indent}#[allow({allow})]\n"),
+                        }],
+                    )],
+                });
+            }
+            let remove_title = match code {
+                Some("unused_imports") => "Remove unused import",
+                Some("unused_variables") => "Remove unused variable",
+                _ => "Remove unused item",
+            };
+            if !actions.iter().any(|action| action.title == remove_title)
+                && let Some((first, end_position)) = item_span(buffer, diagnostic.line)
+            {
+                actions.push(removal_fix(path, remove_title, first, end_position));
+            }
+        }
+    }
+
+    /// Asks the server, once the diagnostics of the file in front have rested,
+    /// whether it has fixes on the lines they point at, so the gutter can show
+    /// a lightbulb there for as long as the fix exists — not only under the caret.
     ///
     /// Mirrors `track_highlights`: a question per key press would queue in front
     /// of the next real request, and a server that is not running yet is not
     /// started for decoration alone.
     pub fn track_fixes(&mut self, now: f64) -> Option<std::time::Duration> {
         const DELAY: f64 = 0.12;
+        const POLL: std::time::Duration = std::time::Duration::from_millis(80);
 
         let Some(buffer) = self.active_buffer() else {
-            self.fix_key = None;
-            self.fix_asked = None;
-            self.fix_probe.clear();
-            self.fix_available = false;
+            self.fix_path = None;
+            self.fix_positions.clear();
+            self.fix_asked.clear();
+            self.fix_answered.clear();
+            self.fix_empty.clear();
+            self.fix_bulbs.clear();
+            self.fix_cache.clear();
+            self.fix_text.clear();
             return None;
         };
-        let key = (buffer.path.clone(), buffer.caret_byte());
-        if self.fix_key.as_ref() != Some(&key) {
-            self.fix_key = Some(key);
+        let path = buffer.path.clone();
+        let text = buffer.text().to_owned();
+        if self.fix_path.as_ref() != Some(&path) {
+            self.fix_path = Some(path.clone());
+            self.fix_positions.clear();
+            self.fix_asked.clear();
+            self.fix_answered.clear();
+            self.fix_empty.clear();
+            self.fix_bulbs.clear();
+            self.fix_cache.clear();
+            self.fix_text = text.clone();
             self.fix_since = now;
-            self.fix_probe.clear();
-            self.fix_available = false;
+            self.fix_sent_at = 0.0;
+        } else if self.fix_text != text {
+            let old_text = std::mem::take(&mut self.fix_text);
+            self.remap_fix_bulbs(&old_text, &text);
+            self.fix_text = text.clone();
+        }
+        let diag_path = self
+            .project
+            .as_ref()
+            .and_then(|project| path.strip_prefix(project.root()).ok())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.clone());
+        let mut positions: Vec<(u32, u32)> = self
+            .diagnostics
+            .get(&diag_path)
+            .map(|lines| lines.iter().map(|d| (d.line, d.column)).collect())
+            .unwrap_or_default();
+        positions.sort_unstable();
+        positions.dedup();
+        if self.fix_positions != positions {
+            // Keep the bulbs whose diagnostics are still there — a fix on one
+            // line must not put out the bulbs of the other lines while the
+            // remaining ones are asked about again. The text has already
+            // moved the offsets above; a diagnostic that is gone has no
+            // position in the new list and its bulb is dropped.
+            let still_there: BTreeSet<usize> = positions
+                .iter()
+                .map(|(line, column)| {
+                    ide_lsp::position_to_char(
+                        &text,
+                        lsp_types::Position::new(*line, *column),
+                    )
+                })
+                .collect();
+            self.fix_bulbs.retain(|offset| still_there.contains(offset));
+            self.fix_cache.retain(|offset, _| still_there.contains(offset));
+            self.fix_positions = positions;
+            self.fix_asked.clear();
+            self.fix_answered.clear();
+            self.fix_empty.clear();
+            self.fix_text = text;
+            self.fix_since = now;
+            self.fix_sent_at = 0.0;
             return Some(std::time::Duration::from_secs_f64(DELAY));
         }
-        if self.fix_asked.as_ref() == self.fix_key.as_ref() || self.lsp.is_none() {
+        if self.fix_positions.is_empty() || self.lsp.is_none() {
             return None;
         }
-        if now - self.fix_since < DELAY {
-            return Some(std::time::Duration::from_secs_f64(DELAY - (now - self.fix_since)));
+        let due: Vec<(u32, u32)> = self
+            .fix_positions
+            .iter()
+            .copied()
+            .filter(|position| !self.fix_asked.contains(position))
+            .collect();
+        if !due.is_empty() {
+            if now - self.fix_since < DELAY {
+                return Some(std::time::Duration::from_secs_f64(DELAY - (now - self.fix_since)));
+            }
+            // Retries of an empty answer are spaced out: asking again on the
+            // very next frame would only turn one quiet answer into a flood.
+            if now - self.fix_sent_at < 0.3 {
+                return Some(std::time::Duration::from_secs_f64(
+                    0.3 - (now - self.fix_sent_at),
+                ));
+            }
+            if let Some(lsp) = self.lsp.as_ref() {
+                for (line, column) in &due {
+                    lsp.send(crate::lsp::Job::CodeActions {
+                        path: path.clone(),
+                        position: lsp_types::Position::new(*line, *column),
+                        probe: true,
+                    });
+                }
+            }
+            for position in due {
+                self.fix_asked.insert(position);
+            }
+            self.fix_sent_at = now;
+            return Some(POLL);
         }
-        let (path, caret) = self.fix_key.clone()?;
-        let buffer = self.active_buffer()?;
-        let position = ide_lsp::byte_to_position(buffer.text(), caret);
-        let lsp = self.lsp.as_ref()?;
-        lsp.send(crate::lsp::Job::CodeActions {
-            path,
-            position,
-            probe: true,
-        });
-        self.fix_asked = self.fix_key.clone();
+        if self
+            .fix_positions
+            .iter()
+            .any(|position| !self.fix_answered.contains(position))
+        {
+            return Some(POLL);
+        }
         None
     }
 
@@ -1638,12 +1984,69 @@ impl AppState {
             return;
         };
         self.fixes.close();
+        let mut saved: Vec<(PathBuf, String)> = Vec::new();
         for (path, edits) in &fix.edits {
-            if !self.apply_server_edits(path, edits) && !self.write_server_edits(path, edits) {
+            // The server names files as absolute URIs; an open tab holds the
+            // project-relative path. Asking the buffer under the absolute path
+            // found nothing and wrote the file behind the open buffer, so the
+            // text on screen never changed.
+            let tab = self.tab_path(path);
+            let open = self.apply_server_edits(&tab, edits);
+            if !open && !self.write_server_edits(path, edits) {
                 self.status = format!("could not apply fix to {}", display_name(path));
                 return;
             }
+            if open {
+                // Already know what this edit touched: the problem lines whose
+                // start lies inside an edit go from Problems at once, so the
+                // panel does not keep showing a problem that was just fixed.
+                let mut quiet = false;
+                if let Some(lines) = self.diagnostics.get_mut(&tab) {
+                    lines.retain(|diagnostic| {
+                        !edits.iter().any(|edit| {
+                            let start = (
+                                edit.range.start.line,
+                                edit.range.start.character,
+                            );
+                            let end = (edit.range.end.line, edit.range.end.character);
+                            let point = (diagnostic.line, diagnostic.column);
+                            point >= start && point < end
+                        })
+                    });
+                    quiet = lines.is_empty();
+                }
+                if quiet {
+                    self.diagnostics.remove(&tab);
+                }
+                // The file is written and the server told, because rust-analyzer
+                // refreshes its rustc diagnostics only on save; without this the
+                // Problems panel kept the old list after every quick fix.
+                match self.save_buffer(&tab) {
+                    Ok(()) => {
+                        if let Some(buffer) = self.buffer_for(&tab) {
+                            saved.push((tab.clone(), buffer.text().to_owned()));
+                        }
+                    }
+                    Err(error) => {
+                        self.status = format!(
+                            "applied, but {} was not saved: {error}",
+                            display_name(&tab)
+                        );
+                    }
+                }
+            }
         }
+        for (path, text) in saved {
+            self.sent_texts.insert(path.clone(), text.clone());
+            if let Some(lsp) = self.lsp.as_ref() {
+                lsp.send(crate::lsp::Job::Change {
+                    path: path.clone(),
+                    text: text.clone(),
+                });
+                lsp.send(crate::lsp::Job::Save { path, text });
+            }
+        }
+        self.sync_dirty();
         self.status = format!("applied: {}", fix.title);
     }
 
@@ -2755,10 +3158,16 @@ impl AppState {
     }
 
     /// Sends the current text of every open document that has unsaved edits.
+    ///
+    /// Only a text the server has not seen yet is sent: repeating the same
+    /// `didChange` every tick kept resetting rust-analyzer's diagnostics, so
+    /// after an edit the problems — and the lightbulbs — never caught up.
     pub fn sync_open_documents(&mut self) {
-        let Some(lsp) = self.lsp.as_ref() else {
+        if self.lsp.is_none() {
             return;
-        };
+        }
+        eprintln!("SYNC check {:?}", self.tabs.items().iter().map(|it| (it.path.clone(), self.buffers.get(&it.buffer_id).map(|b| (b.is_dirty(), b.text().len())), self.sent_texts.get(&it.path).map(|t| t.len()))).collect::<Vec<_>>());
+        let mut sent: Vec<(PathBuf, String)> = Vec::new();
         let jobs: Vec<crate::lsp::Job> = self
             .tabs
             .items()
@@ -2768,14 +3177,27 @@ impl AppState {
                 if !buffer.is_dirty() {
                     return None;
                 }
+                let text = buffer.text().to_owned();
+                if self.sent_texts.get(&item.path) == Some(&text) {
+                    return None;
+                }
+                sent.push((item.path.clone(), text.clone()));
                 Some(crate::lsp::Job::Change {
                     path: item.path.clone(),
-                    text: buffer.text().to_owned(),
+                    text,
                 })
             })
             .collect();
-        for job in jobs {
-            lsp.send(job);
+        if let Some(lsp) = self.lsp.as_ref() {
+            for job in jobs {
+                lsp.send(job);
+            }
+        }
+        if !sent.is_empty() {
+            eprintln!("SYNC sent {:?}", sent.iter().map(|(p, t)| (p.clone(), t.len())).collect::<Vec<_>>());
+        }
+        for (path, text) in sent {
+            self.sent_texts.insert(path, text);
         }
     }
 
@@ -3104,9 +3526,10 @@ impl AppState {
 
     /// Tells the server about every open document that it can understand.
     fn replay_documents(&mut self) {
-        let Some(lsp) = self.lsp.as_ref() else {
+        if self.lsp.is_none() {
             return;
-        };
+        }
+        let mut opened: Vec<(PathBuf, String)> = Vec::new();
         let jobs: Vec<crate::lsp::Job> = self
             .tabs
             .items()
@@ -3114,14 +3537,21 @@ impl AppState {
             .filter(|item| ide_lsp::server_for(&item.path).is_some())
             .filter_map(|item| {
                 let buffer = self.buffers.get(&item.buffer_id)?;
+                let text = buffer.text().to_owned();
+                opened.push((item.path.clone(), text.clone()));
                 Some(crate::lsp::Job::Open {
                     path: item.path.clone(),
-                    text: buffer.text().to_owned(),
+                    text,
                 })
             })
             .collect();
-        for job in jobs {
-            lsp.send(job);
+        if let Some(lsp) = self.lsp.as_ref() {
+            for job in jobs {
+                lsp.send(job);
+            }
+        }
+        for (path, text) in opened {
+            self.sent_texts.insert(path, text);
         }
     }
 
@@ -3196,6 +3626,14 @@ impl AppState {
                 if self.status == said {
                     self.status.clear();
                 }
+                // A probe that came back empty while the server was still
+                // loading its index was not "no fix here": ask again now that
+                // it says it is quiet.
+                if !self.fix_positions.is_empty() {
+                    self.fix_asked.clear();
+                    self.fix_answered.clear();
+                    self.fix_empty.clear();
+                }
             }
             crate::lsp::Outcome::Failed(message) => {
                 self.status = message;
@@ -3259,20 +3697,45 @@ impl AppState {
             }
             crate::lsp::Outcome::CodeActions {
                 path,
-                actions,
+                mut actions,
                 probe,
+                line,
+                character,
             } => {
+                self.add_own_fixes(&path, line, &mut actions);
                 if probe {
-                    // An answer about a caret the person has already left is not
-                    // the answer for the place they stand in now.
-                    let current = self.active_buffer().and_then(|buffer| {
-                        (buffer.path == path).then_some((path.clone(), buffer.caret_byte()))
-                    });
-                    if current.as_ref() != self.fix_key.as_ref() {
+                    // An answer about diagnostics the file no longer has is not
+                    // an answer for the lines it shows now.
+                    let key = (line, character);
+                    if self.fix_path.as_ref() != Some(&path)
+                        || !self.fix_positions.contains(&key)
+                    {
                         return;
                     }
-                    self.fix_probe = actions;
-                    self.fix_available = !self.fix_probe.is_empty();
+                    if actions.is_empty() {
+                        let tries = self.fix_empty.entry(key).or_insert(0);
+                        if *tries < 6 {
+                            *tries += 1;
+                            self.fix_asked.remove(&key);
+                            self.fix_answered.remove(&key);
+                            return;
+                        }
+                        self.fix_answered.insert(key);
+                        return;
+                    }
+                    self.fix_empty.remove(&key);
+                    self.fix_answered.insert(key);
+                    if let Some(buffer) = self.active_buffer() {
+                        let text = buffer.text();
+                        let offset = ide_lsp::position_to_char(
+                            text,
+                            lsp_types::Position::new(line, character),
+                        );
+                        if offset <= text.chars().count() {
+                            self.fix_bulbs.insert(offset);
+                            self.fix_cache.insert(offset, actions);
+                        }
+                    }
                     return;
                 }
                 if actions.is_empty() {
@@ -3392,6 +3855,7 @@ impl AppState {
                 let _ = from;
             }
             crate::lsp::Outcome::Diagnostics { path, lines } => {
+                eprintln!("DIAG outcome {:?} lines={}", path, lines.len());
                 let rel = self
                     .project
                     .as_ref()
@@ -3572,11 +4036,21 @@ impl AppState {
         let Some(buffer) = self.buffers.get_mut(&buffer_id) else {
             return;
         };
+        let path = buffer.path.clone();
         let trim = self.config.trim_trailing_whitespace;
         match buffer.save(&root, trim) {
             Ok(()) => {
-                self.status = format!("saved {}", display_name(&buffer.path));
+                let text = buffer.text().to_owned();
+                self.status = format!("saved {}", display_name(&path));
                 self.sync_dirty();
+                self.sent_texts.insert(path.clone(), text.clone());
+                if let Some(lsp) = self.lsp.as_ref() {
+                    lsp.send(crate::lsp::Job::Change {
+                        path: path.clone(),
+                        text: text.clone(),
+                    });
+                    lsp.send(crate::lsp::Job::Save { path, text });
+                }
             }
             Err(error) => self.status = format!("{error:#}"),
         }

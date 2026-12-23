@@ -92,10 +92,16 @@ pub enum Job {
     Format {
         path: PathBuf,
     },
+    /// The file was written: rust-analyzer refreshes its native diagnostics
+    /// (the `rustc` check) on save, so the Problems panel is told.
+    Save {
+        path: PathBuf,
+        text: String,
+    },
     /// The fixes the server offers at `position`.
     ///
-    /// A `probe` asks only whether any fix exists at the caret, so the editor
-    /// can show a lightbulb; an explicit request opens the list of fixes.
+    /// A `probe` asks only whether any fix exists at a diagnostic, so the editor
+    /// can show a lightbulb on its line; an explicit request opens the list.
     CodeActions {
         path: PathBuf,
         position: Position,
@@ -190,6 +196,10 @@ pub enum Outcome {
         actions: Vec<Fix>,
         /// The answer to a lightbulb probe: it fills the indicator, it does not open the list.
         probe: bool,
+        /// The position the question was asked at: a probe for a line's diagnostic
+        /// is stored under that line, and not under the caret any more.
+        line: u32,
+        character: u32,
     },
     /// The outline of one file, as the server nested it.
     Symbols {
@@ -427,6 +437,12 @@ pub fn apply_text_edits(text: &str, edits: &[lsp_types::TextEdit]) -> Option<Str
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticLine {
     pub line: u32,
+    /// The column the diagnostic starts at; a quick fix is asked for there,
+    /// because a request at the start of the line finds nothing in rust-analyzer.
+    pub column: u32,
+    /// The server's code, e.g. `E0428` for a duplicate definition: some fixes
+    /// belong to the editor, because the server has no quick fix for them.
+    pub code: Option<String>,
     pub message: String,
 }
 
@@ -612,6 +628,11 @@ fn work(
                 .iter()
                 .map(|diagnostic| DiagnosticLine {
                     line: diagnostic.range.start.line,
+                    column: diagnostic.range.start.character,
+                    code: diagnostic.code.as_ref().map(|code| match code {
+                        lsp_types::NumberOrString::Number(number) => number.to_string(),
+                        lsp_types::NumberOrString::String(name) => name.clone(),
+                    }),
                     message: diagnostic.message.clone(),
                 })
                 .collect();
@@ -950,11 +971,32 @@ fn apply(
             Ok(edits) => Outcome::Formatted { path, edits },
             Err(error) => Outcome::Failed(format!("{error:#}")),
         }),
-        Job::CodeActions { path, position, probe } => Some(match session.code_actions(&path, position) {
+        Job::Save { path, text } => {
+            if let Err(error) = session.did_save(&path, &text) {
+                return Some(Outcome::Failed(format!("{error:#}")));
+            }
+            None
+        }
+        Job::CodeActions {
+            path,
+            position,
+            probe,
+        } => Some(match session.code_actions(&path, position) {
             Ok(actions) => Outcome::CodeActions {
                 path,
                 actions: fixes(actions),
                 probe,
+                line: position.line,
+                character: position.character,
+            },
+            // A probe that failed says "no fixes here" rather than dropping the
+            // answer: the window would otherwise wait for it forever.
+            Err(_) if probe => Outcome::CodeActions {
+                path,
+                actions: Vec::new(),
+                probe,
+                line: position.line,
+                character: position.character,
             },
             Err(error) => Outcome::Failed(format!("{error:#}")),
         }),

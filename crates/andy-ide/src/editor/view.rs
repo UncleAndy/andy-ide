@@ -21,6 +21,13 @@ use super::{Ask, on_a_symbol};
 /// Caret width in points.
 const CARET_WIDTH: f32 = 1.5;
 
+/// The narrow column between the line numbers and the text, where special
+/// remarks stand: the lightbulb of a line that has a fix.
+const MARKS_COLUMN: f32 = 24.0;
+
+/// The bulb is yellow in both themes; it has to stand off the gutter.
+const FIX_BULB_COLOR: Color32 = Color32::from_rgb(255, 198, 0);
+
 /// How long the caret stays lit and dark in turn, in seconds.
 ///
 /// Lit and dark halves are equal: the caret is visible half the time, so it is
@@ -30,16 +37,16 @@ const CARET_WIDTH: f32 = 1.5;
 const CARET_BLINK: f64 = 0.53;
 
 /// Draws the buffer and handles its input. Returns whether the text changed and
-/// whether the lightbulb in the gutter was clicked: the line it stands on, when
-/// the server has fixes at the caret, is `fix_line`.
+/// which lightbulb in the gutter was clicked, if one was: a bulb stands on every
+/// line of `fix_lines`, where the server has a fix for a diagnostic.
 pub fn ui(
     ui: &mut Ui,
     buffer: &mut EditorBuffer,
     palette: EditorPalette,
     font: FontId,
     marks: &[LineMark],
-    fix_line: Option<usize>,
-) -> (bool, bool) {
+    fix_lines: &[u32],
+) -> (bool, Option<u32>) {
     let (char_w, row_h) = ui
         .ctx()
         .fonts_mut(|fonts| (fonts.glyph_width(&font, ' '), fonts.row_height(&font)));
@@ -47,7 +54,7 @@ pub fn ui(
     let row_h = row_h.max(1.0);
 
     let mut changed = false;
-    let mut fix_clicked = false;
+    let mut fix_clicked = None;
 
     let line_count = buffer.line_count().max(1);
     let content = Vec2::new(
@@ -84,7 +91,9 @@ pub fn ui(
             .rect_filled(rect, CornerRadius::ZERO, palette.background);
         let origin = rect.min;
         let digits = ((line_count as f32).log10().floor() as usize + 1).max(2);
-        let gutter_width = digits as f32 * char_w + 8.0;
+        // The gutter holds the line numbers and, to their right, the marks
+        // column; the text starts after both.
+        let gutter_width = digits as f32 * char_w + 8.0 + MARKS_COLUMN;
         let text_origin = Pos2::new(origin.x + gutter_width, origin.y);
 
         if response.clicked() || response.dragged() {
@@ -277,9 +286,15 @@ pub fn ui(
         // can be over is the part that was drawn: the allocated rect cut
         // down by what the scroll area actually shows.
         let shown = rect.intersect(ui.clip_rect());
+        // The gutter is not text: a pointer over a line number or over a
+        // lightbulb is left of `text_origin`, and asking about the symbol at
+        // column zero put a big hover card over the window and over the
+        // quick-fix list the bulb had just opened.
         buffer.hover = ui
             .input(|input| input.pointer.hover_pos())
-            .filter(|pos| shown.contains(*pos) && !response.dragged())
+            .filter(|pos| {
+                shown.contains(*pos) && pos.x >= text_origin.x && !response.dragged()
+            })
             .map(|pos| {
                 let (line, col) = position_to_line_col(buffer, &layouts, text_origin, pos, row_h);
                 (line, col, pos)
@@ -315,17 +330,30 @@ pub fn ui(
             last_line,
             marks,
         );
-        // The lightbulb stands at the left of the gutter on the caret's line, over the
-        // margin marks' stripe: fixes exist at the caret, and a click opens them.
-        if let Some(line) = fix_line.filter(|line| *line >= first_line && *line < last_line) {
+        // A lightbulb stands in the marks column — between the line numbers and
+        // the text — on every line that has a fix: it is there for as long as the
+        // fix is, not only while the caret happens to rest on the line, and a
+        // click opens the fixes found there.
+        for &fix_line in fix_lines {
+            let line = fix_line as usize;
+            if line < first_line || line >= last_line {
+                continue;
+            }
             let bulb = Rect::from_min_size(
-                Pos2::new(origin.x + 2.0, origin.y + line as f32 * row_h),
-                Vec2::new(20.0, row_h),
+                Pos2::new(
+                    origin.x + gutter_width - MARKS_COLUMN + 1.0,
+                    origin.y + line as f32 * row_h,
+                ),
+                Vec2::new(MARKS_COLUMN - 2.0, row_h),
             );
-            fix_clicked |= ui
-                .put(bulb, egui::Button::new("💡"))
-                .on_hover_text("Quick fix")
-                .clicked();
+            let label = egui::RichText::new("💡")
+                .color(FIX_BULB_COLOR)
+                .strong();
+            // No tooltip: one left over the quick-fix dialog hid the list it
+            // opened; the bulb itself says what it is.
+            if ui.put(bulb, egui::Button::new(label).frame(false)).clicked() {
+                fix_clicked = Some(fix_line);
+            }
         }
         let paint_ctx = || PaintCtx {
             painter: &painter,
@@ -597,6 +625,13 @@ fn paint_gutter(
 ) {
     let gutter = Rect::from_min_max(origin, Pos2::new(origin.x + gutter_width, rect.max.y));
     painter.rect_filled(gutter, CornerRadius::ZERO, palette.gutter_bg);
+    // The marks column stands off the gutter by a shade of its own: the code
+    // starts after it, and a lightbulb is visible in it before it is asked for.
+    let marks_column = Rect::from_min_max(
+        Pos2::new(origin.x + gutter_width - MARKS_COLUMN, origin.y),
+        Pos2::new(origin.x + gutter_width, rect.max.y),
+    );
+    painter.rect_filled(marks_column, CornerRadius::ZERO, palette.marks_bg);
 
     // The margin marks are drawn first, against the gutter background: a stripe of
     // three pixels at the very edge, in the colours a diff would use.
@@ -627,7 +662,7 @@ fn paint_gutter(
             palette.gutter_fg
         };
         painter.text(
-            Pos2::new(origin.x + gutter_width - 4.0, y),
+            Pos2::new(origin.x + gutter_width - MARKS_COLUMN - 4.0, y),
             egui::Align2::RIGHT_TOP,
             (line + 1).to_string(),
             font.clone(),

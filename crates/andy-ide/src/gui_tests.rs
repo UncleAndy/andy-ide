@@ -1003,6 +1003,8 @@ fn a_problem_line_is_clickable_and_leads_to_its_file() {
         PathBuf::from("a.rs"),
         vec![DiagnosticLine {
             line: 2,
+            column: 4,
+            code: None,
             message: "unused variable".to_owned(),
         }],
     );
@@ -2909,9 +2911,9 @@ mod the_hint {
 
     fn rest_on_text(gui: &mut Gui) {
         // Only some text has to be under the pointer: the line it is on does not
-        // matter to these tests. (315, 80) is not over the text of this window —
-        // it sits on the row the Preview switch used to take.)
-        gui.harness.hover_at(egui::pos2(315.0, 125.0));
+        // matter to these tests. The window has a marks column between the line
+        // numbers and the text, so the pointer has to be past both to be on text.
+        gui.harness.hover_at(egui::pos2(360.0, 125.0));
         gui.harness.step();
     }
 
@@ -3302,7 +3304,7 @@ mod the_hint {
             .collect();
         let mut gui = Gui::new(&[("notes.txt", &text)], Some("notes.txt"));
         gui.settle();
-        gui.harness.hover_at(egui::pos2(315.0, 500.0));
+        gui.harness.hover_at(egui::pos2(360.0, 500.0));
         gui.harness.step();
         run_for(&mut gui, HOVER_DELAY + 0.1);
         let body: String = (0..40)
@@ -3372,7 +3374,7 @@ mod the_hint {
         );
 
         // Out of the hint and onto other code, and the mechanism works again.
-        gui.harness.hover_at(egui::pos2(300.0, 300.0));
+        gui.harness.hover_at(egui::pos2(360.0, 300.0));
         run_for(&mut gui, HOVER_DELAY + 0.1);
         answer(&mut gui, "```text\ngamma\n```\n---\n\nthird question");
         assert!(
@@ -16640,3 +16642,13 @@ mod the_files_favorites {
         assert_eq!(gui.app().state.files.panes[0].path, inside);
     }
 }
+
+
+
+
+
+
+
+
+
+

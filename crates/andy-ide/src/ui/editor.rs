@@ -81,18 +81,22 @@ pub fn panel(ui: &mut Ui, state: &mut AppState) {
     }
 
     // Read before the buffer is borrowed: both live on the state.
-    let fix_available = state.fix_available;
+    let fix_lines: Vec<u32> = match state.active_buffer() {
+        Some(buffer) => state
+            .fix_bulbs
+            .iter()
+            .map(|offset| buffer.doc.char_to_line_col(*offset).0 as u32)
+            .collect(),
+        None => Vec::new(),
+    };
     let (changed, fix_clicked) = match state.active_buffer_mut() {
-        Some(buffer) => {
-            let fix_line = fix_available.then(|| buffer.line_col().0);
-            view::ui(ui, buffer, palette, font, &marks, fix_line)
-        }
-        None => (false, false),
+        Some(buffer) => view::ui(ui, buffer, palette, font, &marks, &fix_lines),
+        None => (false, None),
     };
     if changed {
         state.sync_dirty();
     }
-    if fix_clicked {
-        state.show_probed_fixes();
+    if let Some(line) = fix_clicked {
+        state.show_fixes_for_line(line);
     }
 }
