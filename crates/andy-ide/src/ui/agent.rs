@@ -1665,6 +1665,46 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                 };
                                 chrome(ui, egui::RichText::new(line).weak());
                             }
+                            Line::ToolCall(call) => {
+                                // A call with detail under it opens on the click: the header alone
+                                // says what was asked, the detail says what it ran and what came
+                                // back — and while it runs, how long it has been running, which
+                                // is what tells a long command from a hung one.
+                                if call.detail.is_empty() {
+                                    let line = if at.is_empty() {
+                                        format!("  ↳ {}", call.header)
+                                    } else {
+                                        format!("  {at}  ↳ {}", call.header)
+                                    };
+                                    chrome(ui, egui::RichText::new(line).weak());
+                                } else {
+                                    let elapsed = if call.running {
+                                        format!(" · {}", elapsed_words(call.started.elapsed()))
+                                    } else {
+                                        String::new()
+                                    };
+                                    let label = if at.is_empty() {
+                                        format!("  ↳ {}{elapsed}", call.header)
+                                    } else {
+                                        format!("  {at}  ↳ {}{elapsed}", call.header)
+                                    };
+                                    egui::CollapsingHeader::new(label)
+                                        .id_salt(("tool-call", index))
+                                        .default_open(false)
+                                        .show(ui, |ui| {
+                                            egui::ScrollArea::vertical()
+                                                .max_height(300.0)
+                                                .show(ui, |ui| {
+                                                    for piece in &call.detail {
+                                                        ui.monospace(piece);
+                                                    }
+                                                });
+                                        });
+                                    if call.running {
+                                        ui.ctx().request_repaint();
+                                    }
+                                }
+                            }
                             Line::Note(text) => {
                                 time_label(ui, at);
                                 chrome(
@@ -1696,6 +1736,16 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
         // needs, and the check about the wrap reads it because a bar a few words wide is the one
         // thing the eye is worse at than a figure.
         state.agent.transcript_extent = (shown.content_size, shown.inner_rect.size());
+    }
+}
+
+/// How long a call has been running, in the words the header carries.
+fn elapsed_words(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
     }
 }
 

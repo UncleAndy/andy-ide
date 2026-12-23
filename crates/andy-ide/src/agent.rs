@@ -165,9 +165,41 @@ pub enum Line {
     Thinking(String),
     /// A tool the agent ran, as it described it.
     Tool(String),
+    /// A tool call with the detail it carried: one row, updated in place by id as the call
+    /// runs, so a long command is one row that fills in instead of a stack of rows.
+    ToolCall(ToolCall),
     /// Something the panel says on its own account.
     Note(String),
 }
+
+/// One tool call in the conversation: the header the panel draws, the detail under it, and
+/// when it started — the elapsed time is what tells a long command from a hung one.
+#[derive(Clone, Debug)]
+pub struct ToolCall {
+    /// The agent's id for the call, the key an update is matched by.
+    pub id: String,
+    /// `title (status)`, as the panel has always drawn it.
+    pub header: String,
+    /// What the call ran and what it came back with, one piece per line.
+    pub detail: Vec<String>,
+    /// Whether the call is still running.
+    pub running: bool,
+    /// When the call first showed up in the conversation.
+    pub started: std::time::Instant,
+}
+
+impl PartialEq for ToolCall {
+    fn eq(&self, other: &Self) -> bool {
+        // The start time is when the call arrived, not what it is; two rows for the same call
+        // are the same row however long ago it started.
+        self.id == other.id
+            && self.header == other.header
+            && self.detail == other.detail
+            && self.running == other.running
+    }
+}
+
+impl Eq for ToolCall {}
 
 /// One transcript line's time as the project keeps it for a conversation.
 ///
@@ -211,6 +243,7 @@ fn history_key(line: &Line) -> Option<(String, String)> {
         ),
         Line::Thinking(text) => ("thinking".to_owned(), text.clone()),
         Line::Tool(text) => ("tool".to_owned(), text.clone()),
+        Line::ToolCall(call) => ("tool".to_owned(), call.header.clone()),
         Line::Note(text) => ("note".to_owned(), text.clone()),
     })
 }
@@ -2341,13 +2374,46 @@ impl AgentState {
                     self.agent_line_open = false;
                 }
                 AgentEvent::Compaction(compaction) => self.took_compaction(compaction),
-                AgentEvent::ToolCall { title, status, .. } => {
+                AgentEvent::ToolCall {
+                    id,
+                    title,
+                    status,
+                    detail,
+                    ..
+                } => {
                     // An update that carries only a new status has no title of its own, and a row for it
                     // said nothing but "(completed)" — the empty lines Andy found under the question. The
                     // question is a row of its own already, and the answer is kept when the card is
                     // answered, so nothing is lost by leaving these out.
-                    if !title.trim().is_empty() {
-                        self.push_line(Line::Tool(format!("{title} ({status})")));
+                    let header = if title.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("{title} ({status})")
+                    };
+                    let running = status == "in_progress";
+                    if let Some(Line::ToolCall(call)) = self
+                        .transcript
+                        .iter_mut()
+                        .rev()
+                        .find(|line| matches!(line, Line::ToolCall(call) if call.id == id))
+                    {
+                        // The call the update belongs to is already on screen: the row fills in
+                        // instead of a second one appearing under it.
+                        if !header.is_empty() {
+                            call.header = header;
+                        }
+                        if !detail.is_empty() {
+                            call.detail = detail;
+                        }
+                        call.running = running;
+                    } else if !header.is_empty() || !detail.is_empty() {
+                        self.push_line(Line::ToolCall(ToolCall {
+                            id,
+                            header,
+                            detail,
+                            running,
+                            started: std::time::Instant::now(),
+                        }));
                     }
                     self.agent_line_open = false;
                 }
@@ -2771,6 +2837,49 @@ mod compaction_tests {
             status,
             text: String::new(),
         })
+    }
+
+    #[test]
+    fn a_tool_call_is_one_row_that_fills_in_as_it_runs() {
+        // A long command is one row: the start writes it, the finish fills the detail in
+        // instead of writing a second row under it.
+        let mut agent = AgentState::default();
+        agent.take(Reply::Event(AgentEvent::ToolCall {
+            id: "t1".to_owned(),
+            title: "terminal: cargo test".to_owned(),
+            status: "in_progress".to_owned(),
+            kind: "execute".to_owned(),
+            detail: vec!["input".to_owned(), "cargo test".to_owned()],
+        }));
+        agent.take(Reply::Event(AgentEvent::ToolCall {
+            id: "t1".to_owned(),
+            title: "terminal: cargo test".to_owned(),
+            status: "completed".to_owned(),
+            kind: "execute".to_owned(),
+            detail: vec!["cargo test passed".to_owned()],
+        }));
+        let rows: Vec<&Line> = agent
+            .transcript
+            .iter()
+            .filter(|line| matches!(line, Line::ToolCall(_)))
+            .collect();
+        assert_eq!(rows.len(), 1, "one call became two rows: {rows:?}");
+        let Line::ToolCall(call) = rows[0] else {
+            unreachable!()
+        };
+        assert_eq!(call.header, "terminal: cargo test (completed)");
+        assert_eq!(call.detail, vec!["cargo test passed".to_owned()]);
+        assert!(!call.running, "a finished call is still seen as running");
+
+        // A bare status update for a call that was never written adds no row.
+        agent.take(Reply::Event(AgentEvent::ToolCall {
+            id: "t2".to_owned(),
+            title: String::new(),
+            status: "completed".to_owned(),
+            kind: String::new(),
+            detail: Vec::new(),
+        }));
+        assert_eq!(agent.transcript.len(), 1, "a status-only update wrote a row");
     }
 
     #[test]

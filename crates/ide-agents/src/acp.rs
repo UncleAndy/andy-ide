@@ -21,14 +21,15 @@ use std::time::Duration;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
     AvailableCommand, AvailableCommandInput, CancelNotification, ClientSessionCapabilities,
-    CompactionCapabilities, CompactionStatus as WireCompactionStatus, ContentBlock,
+    CompactionCapabilities, CompactionStatus as WireCompactionStatus, Content, ContentBlock,
     CreateElicitationRequest, CreateElicitationResponse, CreateTerminalRequest,
     ElicitationAcceptAction, ElicitationAction, ElicitationContentValue, ElicitationMode,
     ErrorCode, Implementation, InitializeRequest, KillTerminalRequest, ListSessionsRequest,
     PromptRequest, ReleaseTerminalRequest, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigOptionValue,
     SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
-    StopReason, TerminalOutputRequest, TextContent, ToolCallStatus, WaitForTerminalExitRequest,
+    StopReason, TerminalOutputRequest, TextContent, ToolCallContent, ToolCallStatus, ToolKind,
+    WaitForTerminalExitRequest,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, ByteStreams, Client, Responder};
 use anyhow::Context as _;
@@ -1843,21 +1844,29 @@ fn event_of(update: &SessionUpdate, settings: &Arc<Mutex<SessionState>>) -> Opti
                 .map(|entry| entry.content.clone())
                 .collect(),
         )),
-        SessionUpdate::ToolCall(call) => Some(Event::ToolCall {
-            id: call.tool_call_id.to_string(),
-            title: call.title.clone(),
-            status: status_of(&call.status),
-        }),
-        SessionUpdate::ToolCallUpdate(update) => Some(Event::ToolCall {
-            id: update.tool_call_id.to_string(),
-            title: update.fields.title.clone().unwrap_or_default(),
-            status: update
+        SessionUpdate::ToolCall(call) => Some(tool_call_event(
+            call.tool_call_id.to_string(),
+            call.title.clone(),
+            status_of(&call.status),
+            Some(call.kind),
+            Some(&call.content),
+            call.raw_input.as_ref(),
+            call.raw_output.as_ref(),
+        )),
+        SessionUpdate::ToolCallUpdate(update) => Some(tool_call_event(
+            update.tool_call_id.to_string(),
+            update.fields.title.clone().unwrap_or_default(),
+            update
                 .fields
                 .status
                 .as_ref()
                 .map(status_of)
                 .unwrap_or_default(),
-        }),
+            update.fields.kind,
+            update.fields.content.as_deref(),
+            update.fields.raw_input.as_ref(),
+            update.fields.raw_output.as_ref(),
+        )),
         SessionUpdate::AvailableCommandsUpdate(update) => Some(Event::Commands(
             update.available_commands.iter().map(command_of).collect(),
         )),
@@ -1951,6 +1960,104 @@ fn image_of(content: &ContentBlock) -> Option<ImagePayload> {
     }
 }
 
+/// One tool call as the panel keeps it: the header it draws and the detail under it.
+///
+/// The detail is what the wire carried and the old one-line row threw away — the input the tool
+/// was given, the content blocks it produced and the output it came back with. A call that is
+/// only starting carries none of it yet, and the row that draws it says so by staying flat.
+#[allow(clippy::too_many_arguments)]
+fn tool_call_event(
+    id: String,
+    title: String,
+    status: String,
+    kind: Option<ToolKind>,
+    content: Option<&[ToolCallContent]>,
+    raw_input: Option<&serde_json::Value>,
+    raw_output: Option<&serde_json::Value>,
+) -> Event {
+    Event::ToolCall {
+        id,
+        title,
+        status,
+        kind: kind.map(|kind| format!("{kind:?}").to_lowercase()).unwrap_or_default(),
+        detail: tool_call_detail(content, raw_input, raw_output),
+    }
+}
+
+/// The detail of a tool call, in the order it happened: what it was given, what it produced,
+/// what it came back with. Each piece is capped, so one runaway command cannot fill the panel.
+fn tool_call_detail(
+    content: Option<&[ToolCallContent]>,
+    raw_input: Option<&serde_json::Value>,
+    raw_output: Option<&serde_json::Value>,
+) -> Vec<String> {
+    let mut detail = Vec::new();
+    if let Some(input) = raw_input {
+        detail.push("input".to_owned());
+        detail.push(capped(&json_lines(input)));
+    }
+    if let Some(content) = content {
+        for block in content {
+            match block {
+                ToolCallContent::Content(block) => {
+                    if let Some(text) = text_of(&block.content) {
+                        detail.push(capped(&text));
+                    }
+                }
+                ToolCallContent::Diff(diff) => {
+                    let (added, removed) = diff_counts(&diff.old_text, &diff.new_text);
+                    detail.push(format!(
+                        "diff: {} (+{added} −{removed})",
+                        diff.path.display()
+                    ));
+                }
+                ToolCallContent::Terminal(terminal) => {
+                    detail.push(format!("terminal {}", terminal.terminal_id));
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(output) = raw_output {
+        detail.push("output".to_owned());
+        detail.push(capped(&json_lines(output)));
+    }
+    detail
+}
+
+/// A JSON value as the panel reads it: pretty when that reads better, the value itself when it
+/// is a string, and the compact form when neither is.
+fn json_lines(value: &serde_json::Value) -> String {
+    if let Some(text) = value.as_str() {
+        return text.to_owned();
+    }
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+/// How many lines a diff added and removed, by set difference of the two texts' lines.
+fn diff_counts(old: &Option<String>, new: &str) -> (usize, usize) {
+    let old_lines: std::collections::HashSet<&str> = old
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .collect();
+    let new_lines: std::collections::HashSet<&str> = new.lines().collect();
+    (
+        new_lines.difference(&old_lines).count(),
+        old_lines.difference(&new_lines).count(),
+    )
+}
+
+/// A piece of detail cut to what a panel can hold, marked where it was cut.
+fn capped(text: &str) -> String {
+    const CAP: usize = 8_000;
+    if text.chars().count() <= CAP {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(CAP).collect();
+    format!("{cut}\n… (truncated)")
+}
+
 /// A tool call's standing, in the words the panel already uses.
 fn status_of(status: &ToolCallStatus) -> String {
     match status {
@@ -2033,6 +2140,29 @@ mod tests {
             "the kept conversation brings no server"
         );
         assert_eq!(kept.mcp_servers[0]["name"], "ide-terminal");
+    }
+
+    #[test]
+    fn a_tool_call_detail_keeps_what_it_ran_and_came_back_with() {
+        // The one-line row threw the input, the content and the output away; the detail under
+        // the header is what lets the panel say what a `terminal: ...` call actually did.
+        let content = vec![ToolCallContent::Content(Content::new(ContentBlock::Text(
+            TextContent::new("cargo test passed"),
+        )))];
+        let detail = tool_call_detail(
+            Some(&content),
+            Some(&serde_json::json!({"command": "cargo test"})),
+            Some(&serde_json::json!({"exit_code": 0})),
+        );
+        assert_eq!(detail[0], "input");
+        assert!(detail[1].contains("cargo test"), "the input is missing: {detail:?}");
+        assert_eq!(detail[2], "cargo test passed");
+        assert_eq!(detail[3], "output");
+        assert!(detail[4].contains("exit_code"), "the output is missing: {detail:?}");
+
+        // A call that has only started carries no detail yet.
+        assert!(tool_call_detail(None, None, None).is_empty());
+        assert_eq!(diff_counts(&Some("a\nb".to_owned()), "a\nc"), (1, 1));
     }
 
     #[test]

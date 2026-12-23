@@ -106,6 +106,11 @@ pub enum Event {
         title: String,
         /// `pending`, `in_progress`, `completed`, `failed`.
         status: String,
+        /// The category of the tool, in the protocol's words (`execute`, `read`, ...).
+        kind: String,
+        /// What the call ran and what it came back with: the input, the content blocks and the
+        /// output, as the agent sent them. Empty while the call is still starting.
+        detail: Vec<String>,
     },
     /// The plan the agent is following.
     Plan(Vec<String>),
