@@ -2630,7 +2630,14 @@ mod clock_tests {
         assert_eq!(detail_piece_lines("command"), vec!["command:", ""]);
         assert_eq!(
             detail_piece_lines("running\nterminal result\n- **exit_code:** 0"),
-            vec!["running", "", "terminal result:", "", "", "- **exit_code:** 0"]
+            vec![
+                "running",
+                "",
+                "terminal result:",
+                "",
+                "",
+                "- **exit_code:** 0"
+            ]
         );
         assert_eq!(detail_piece_lines("plain text"), vec!["plain text"]);
     }
