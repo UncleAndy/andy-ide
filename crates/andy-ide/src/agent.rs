@@ -884,6 +884,20 @@ fn words_of<'a>(mut options: impl Iterator<Item = (&'a str, &'a str)>, value: &s
         .unwrap_or_else(|| value.to_owned())
 }
 
+/// A new detail for a call that already has one: the command the first
+/// event carried stays at the head, because the update that fills the
+/// detail in rarely carries the input again — replacing the detail
+/// wholesale dropped the command the person opened the detail for.
+fn merge_detail(old: &[String], new: Vec<String>) -> Vec<String> {
+    if old.len() >= 2 && old[0] == "command" && new.first().map_or(true, |head| head != "command") {
+        let mut merged = vec![old[0].clone(), old[1].clone()];
+        merged.extend(new);
+        merged
+    } else {
+        new
+    }
+}
+
 impl AgentState {
     /// Where the project keeps conversation times: `.andy-ide/agent-history.json`.
     pub(crate) fn history_file(root: &Path) -> PathBuf {
@@ -2403,7 +2417,7 @@ impl AgentState {
                             call.header = header;
                         }
                         if !detail.is_empty() {
-                            call.detail = detail;
+                            call.detail = merge_detail(&call.detail, detail);
                         }
                         call.running = running;
                     } else if !header.is_empty() || !detail.is_empty() {
@@ -2871,6 +2885,41 @@ mod compaction_tests {
         assert_eq!(call.detail, vec!["cargo test passed".to_owned()]);
         assert!(!call.running, "a finished call is still seen as running");
 
+        // The command the start carried stays at the head when the finish
+        // fills the detail in without the input again.
+        let mut agent = AgentState::default();
+        agent.take(Reply::Event(AgentEvent::ToolCall {
+            id: "t3".to_owned(),
+            title: "terminal: cargo test".to_owned(),
+            status: "in_progress".to_owned(),
+            kind: "execute".to_owned(),
+            detail: vec![
+                "command".to_owned(),
+                "cargo test".to_owned(),
+                "input".to_owned(),
+                "{\"command\": \"cargo test\"}".to_owned(),
+            ],
+        }));
+        agent.take(Reply::Event(AgentEvent::ToolCall {
+            id: "t3".to_owned(),
+            title: "terminal: cargo test".to_owned(),
+            status: "completed".to_owned(),
+            kind: "execute".to_owned(),
+            detail: vec!["cargo test passed".to_owned()],
+        }));
+        let Line::ToolCall(call) = agent.transcript[0].clone() else {
+            panic!("not a tool call row");
+        };
+        assert_eq!(
+            call.detail,
+            vec![
+                "command".to_owned(),
+                "cargo test".to_owned(),
+                "cargo test passed".to_owned(),
+            ],
+            "the command was dropped when the detail was filled in"
+        );
+
         // A bare status update for a call that was never written adds no row.
         agent.take(Reply::Event(AgentEvent::ToolCall {
             id: "t2".to_owned(),
@@ -2879,7 +2928,11 @@ mod compaction_tests {
             kind: String::new(),
             detail: Vec::new(),
         }));
-        assert_eq!(agent.transcript.len(), 1, "a status-only update wrote a row");
+        assert_eq!(
+            agent.transcript.len(),
+            1,
+            "a status-only update wrote a row"
+        );
     }
 
     #[test]

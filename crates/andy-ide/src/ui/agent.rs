@@ -1689,9 +1689,8 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                         format!("  {at}  ↳ {}{elapsed}", call.header)
                                     };
                                     // Unindented, so the detail runs the full width of the
-                                    // panel: the header is the only thing that keeps the
-                                    // indent, and the frame below leaves a small margin
-                                    // around the text instead.
+                                    // panel: the header keeps its place, and the frame
+                                    // below leaves a small margin around the text.
                                     egui::CollapsingHeader::new(label)
                                         .id_salt(("tool-call", index))
                                         .default_open(false)
@@ -1709,13 +1708,15 @@ fn transcript(ui: &mut Ui, state: &mut AppState) {
                                                 .corner_radius(4)
                                                 .inner_margin(egui::Margin::symmetric(8, 6))
                                                 .show(ui, |ui| {
-                                                    egui::ScrollArea::vertical()
-                                                        .max_height(300.0)
-                                                        .show(ui, |ui| {
-                                                            for piece in &call.detail {
-                                                                ui.monospace(piece);
-                                                            }
-                                                        });
+                                                    // Full width, and no inner scroll: the frame
+                                                    // takes the room it needs and the transcript
+                                                    // scrolls as a whole. A frame left to size
+                                                    // itself to its longest line stops short
+                                                    // of the panel's edge.
+                                                    ui.set_width(ui.available_width());
+                                                    for piece in &call.detail {
+                                                        ui.monospace(piece);
+                                                    }
                                                 });
                                         });
                                     if call.running {
