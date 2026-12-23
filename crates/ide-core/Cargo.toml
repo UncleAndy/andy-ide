@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 description = "Project model, configuration and sessions for andy-ide"
+# `examples/lsp-demo.rs` is a deliberately broken sample for checking the editor,
+# not a crate the workspace builds: it has no quick fixes until its duplicate
+# type is removed, so it must not be an example target.
+autoexamples = false
 
 [dependencies]
 anyhow.workspace = true

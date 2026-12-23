@@ -330,7 +330,7 @@ impl EditorBuffer {
     /// piece rather than all at once.
     pub fn apply_edits(&mut self, edits: &[(usize, usize, String)]) {
         let mut edits: Vec<&(usize, usize, String)> = edits.iter().collect();
-        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
         for (start, end, replacement) in edits {
             self.doc.replace_range(*start..*end, replacement);
         }

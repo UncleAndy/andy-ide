@@ -419,10 +419,13 @@ pub fn apply_text_edits(text: &str, edits: &[lsp_types::TextEdit]) -> Option<Str
             (start, end, edit.new_text.as_str())
         })
         .collect();
-    if spans.iter().any(|(start, end, _)| *start > *end || *end > text.len()) {
+    if spans
+        .iter()
+        .any(|(start, end, _)| *start > *end || *end > text.len())
+    {
         return None;
     }
-    spans.sort_by(|a, b| b.0.cmp(&a.0));
+    spans.sort_by_key(|span| std::cmp::Reverse(span.0));
     let mut out = text.to_owned();
     for (start, end, replacement) in spans {
         if !out.is_char_boundary(start) || !out.is_char_boundary(end) {
@@ -1448,15 +1451,27 @@ mod leaving {
 #[cfg(test)]
 mod format_tests {
     use super::*;
+    use lsp_types::{DocumentChanges, TextDocumentEdit, WorkspaceEdit};
     use std::collections::HashMap;
     use std::str::FromStr;
-    use lsp_types::{DocumentChanges, TextDocumentEdit, WorkspaceEdit};
 
-    fn make_edit(start_line: u32, start_char: u32, end_line: u32, end_char: u32, text: &str) -> lsp_types::TextEdit {
+    fn make_edit(
+        start_line: u32,
+        start_char: u32,
+        end_line: u32,
+        end_char: u32,
+        text: &str,
+    ) -> lsp_types::TextEdit {
         lsp_types::TextEdit {
             range: lsp_types::Range {
-                start: lsp_types::Position { line: start_line, character: start_char },
-                end: lsp_types::Position { line: end_line, character: end_char },
+                start: lsp_types::Position {
+                    line: start_line,
+                    character: start_char,
+                },
+                end: lsp_types::Position {
+                    line: end_line,
+                    character: end_char,
+                },
             },
             new_text: text.to_owned(),
         }
@@ -1474,7 +1489,10 @@ mod format_tests {
             Some("// formatted\nfn main() {\n      println!(\"hi\");\n}\n")
         );
         // A position past the end clamps to the end of the text, as position_to_byte does.
-        assert_eq!(apply_text_edits(text, &[make_edit(9, 0, 9, 0, "x")]).as_deref(), Some("fn main() {\n    println!(\"hi\");\n}\nx"));
+        assert_eq!(
+            apply_text_edits(text, &[make_edit(9, 0, 9, 0, "x")]).as_deref(),
+            Some("fn main() {\n    println!(\"hi\");\n}\nx")
+        );
         assert_eq!(apply_text_edits(text, &[make_edit(1, 4, 1, 2, "x")]), None);
     }
 
@@ -1482,7 +1500,10 @@ mod format_tests {
     fn edit_texts_reads_changes_and_document_changes() {
         let uri = lsp_types::Uri::from_str("file:///tmp/a.rs").unwrap();
         let edit = WorkspaceEdit {
-            changes: Some(HashMap::from([(uri.clone(), vec![make_edit(0, 0, 0, 0, "x")])])),
+            changes: Some(HashMap::from([(
+                uri.clone(),
+                vec![make_edit(0, 0, 0, 0, "x")],
+            )])),
             ..Default::default()
         };
         let per_file = edit_texts(&edit);

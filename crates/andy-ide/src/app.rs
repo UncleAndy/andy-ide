@@ -1077,10 +1077,7 @@ pub(crate) const KEYS: &[(KeyboardShortcut, Command)] = &[
     // Ctrl+Alt+L formats the file as IntelliJ does, and Ctrl+. asks for the
     // fix as VS Code does.
     (
-        KeyboardShortcut::new(
-            Modifiers::CTRL.plus(Modifiers::ALT),
-            Key::L,
-        ),
+        KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::ALT), Key::L),
         Command::Format,
     ),
     (

@@ -487,9 +487,7 @@ fn item_span(buffer: &EditorBuffer, line: u32) -> Option<(u32, lsp_types::Positi
     let mut first = start;
     while first > 0 {
         let previous = buffer.line_text(first - 1).trim();
-        if previous.starts_with("///")
-            || previous.starts_with("//!")
-            || previous.starts_with("#[")
+        if previous.starts_with("///") || previous.starts_with("//!") || previous.starts_with("#[")
         {
             first -= 1;
         } else {
@@ -1916,14 +1914,12 @@ impl AppState {
             let still_there: BTreeSet<usize> = positions
                 .iter()
                 .map(|(line, column)| {
-                    ide_lsp::position_to_char(
-                        &text,
-                        lsp_types::Position::new(*line, *column),
-                    )
+                    ide_lsp::position_to_char(&text, lsp_types::Position::new(*line, *column))
                 })
                 .collect();
             self.fix_bulbs.retain(|offset| still_there.contains(offset));
-            self.fix_cache.retain(|offset, _| still_there.contains(offset));
+            self.fix_cache
+                .retain(|offset, _| still_there.contains(offset));
             self.fix_positions = positions;
             self.fix_asked.clear();
             self.fix_answered.clear();
@@ -1944,7 +1940,9 @@ impl AppState {
             .collect();
         if !due.is_empty() {
             if now - self.fix_since < DELAY {
-                return Some(std::time::Duration::from_secs_f64(DELAY - (now - self.fix_since)));
+                return Some(std::time::Duration::from_secs_f64(
+                    DELAY - (now - self.fix_since),
+                ));
             }
             // Retries of an empty answer are spaced out: asking again on the
             // very next frame would only turn one quiet answer into a flood.
@@ -2004,10 +2002,7 @@ impl AppState {
                 if let Some(lines) = self.diagnostics.get_mut(&tab) {
                     lines.retain(|diagnostic| {
                         !edits.iter().any(|edit| {
-                            let start = (
-                                edit.range.start.line,
-                                edit.range.start.character,
-                            );
+                            let start = (edit.range.start.line, edit.range.start.character);
                             let end = (edit.range.end.line, edit.range.end.character);
                             let point = (diagnostic.line, diagnostic.column);
                             point >= start && point < end
@@ -2028,10 +2023,8 @@ impl AppState {
                         }
                     }
                     Err(error) => {
-                        self.status = format!(
-                            "applied, but {} was not saved: {error}",
-                            display_name(&tab)
-                        );
+                        self.status =
+                            format!("applied, but {} was not saved: {error}", display_name(&tab));
                     }
                 }
             }
@@ -2053,7 +2046,11 @@ impl AppState {
     /// Applies edits to a buffer that is open, turning the protocol's
     /// positions into char ranges of the text as it is now.
     fn apply_server_edits(&mut self, path: &Path, edits: &[lsp_types::TextEdit]) -> bool {
-        let Some(buffer) = self.buffers.values_mut().find(|buffer| buffer.path == *path) else {
+        let Some(buffer) = self
+            .buffers
+            .values_mut()
+            .find(|buffer| buffer.path == *path)
+        else {
             return false;
         };
         let text = buffer.text().to_owned();
@@ -3166,7 +3163,20 @@ impl AppState {
         if self.lsp.is_none() {
             return;
         }
-        eprintln!("SYNC check {:?}", self.tabs.items().iter().map(|it| (it.path.clone(), self.buffers.get(&it.buffer_id).map(|b| (b.is_dirty(), b.text().len())), self.sent_texts.get(&it.path).map(|t| t.len()))).collect::<Vec<_>>());
+        eprintln!(
+            "SYNC check {:?}",
+            self.tabs
+                .items()
+                .iter()
+                .map(|it| (
+                    it.path.clone(),
+                    self.buffers
+                        .get(&it.buffer_id)
+                        .map(|b| (b.is_dirty(), b.text().len())),
+                    self.sent_texts.get(&it.path).map(|t| t.len())
+                ))
+                .collect::<Vec<_>>()
+        );
         let mut sent: Vec<(PathBuf, String)> = Vec::new();
         let jobs: Vec<crate::lsp::Job> = self
             .tabs
@@ -3194,7 +3204,12 @@ impl AppState {
             }
         }
         if !sent.is_empty() {
-            eprintln!("SYNC sent {:?}", sent.iter().map(|(p, t)| (p.clone(), t.len())).collect::<Vec<_>>());
+            eprintln!(
+                "SYNC sent {:?}",
+                sent.iter()
+                    .map(|(p, t)| (p.clone(), t.len()))
+                    .collect::<Vec<_>>()
+            );
         }
         for (path, text) in sent {
             self.sent_texts.insert(path, text);
@@ -3707,9 +3722,7 @@ impl AppState {
                     // An answer about diagnostics the file no longer has is not
                     // an answer for the lines it shows now.
                     let key = (line, character);
-                    if self.fix_path.as_ref() != Some(&path)
-                        || !self.fix_positions.contains(&key)
-                    {
+                    if self.fix_path.as_ref() != Some(&path) || !self.fix_positions.contains(&key) {
                         return;
                     }
                     if actions.is_empty() {

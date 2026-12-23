@@ -16642,13 +16642,3 @@ mod the_files_favorites {
         assert_eq!(gui.app().state.files.panes[0].path, inside);
     }
 }
-
-
-
-
-
-
-
-
-
-

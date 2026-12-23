@@ -292,9 +292,7 @@ pub fn ui(
         // quick-fix list the bulb had just opened.
         buffer.hover = ui
             .input(|input| input.pointer.hover_pos())
-            .filter(|pos| {
-                shown.contains(*pos) && pos.x >= text_origin.x && !response.dragged()
-            })
+            .filter(|pos| shown.contains(*pos) && pos.x >= text_origin.x && !response.dragged())
             .map(|pos| {
                 let (line, col) = position_to_line_col(buffer, &layouts, text_origin, pos, row_h);
                 (line, col, pos)
@@ -346,12 +344,13 @@ pub fn ui(
                 ),
                 Vec2::new(MARKS_COLUMN - 2.0, row_h),
             );
-            let label = egui::RichText::new("💡")
-                .color(FIX_BULB_COLOR)
-                .strong();
+            let label = egui::RichText::new("💡").color(FIX_BULB_COLOR).strong();
             // No tooltip: one left over the quick-fix dialog hid the list it
             // opened; the bulb itself says what it is.
-            if ui.put(bulb, egui::Button::new(label).frame(false)).clicked() {
+            if ui
+                .put(bulb, egui::Button::new(label).frame(false))
+                .clicked()
+            {
                 fix_clicked = Some(fix_line);
             }
         }
