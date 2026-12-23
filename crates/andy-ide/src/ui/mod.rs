@@ -5,6 +5,7 @@ pub mod completion;
 pub mod diff;
 pub mod editor;
 pub mod files;
+pub mod fix;
 pub mod folder;
 pub mod git;
 pub mod history;

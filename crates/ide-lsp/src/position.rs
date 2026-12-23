@@ -27,6 +27,15 @@ pub fn position_to_byte(text: &str, position: Position) -> usize {
     line_end
 }
 
+/// Char index of a wire position, for editors that count characters.
+///
+/// Same clamping as [`position_to_byte`]: a position past the end of a line
+/// lands at the end of that line, and past the end of the text at the end.
+pub fn position_to_char(text: &str, position: Position) -> usize {
+    let byte = position_to_byte(text, position);
+    text[..byte].chars().count()
+}
+
 /// Wire position of a byte offset.
 pub fn byte_to_position(text: &str, byte: usize) -> Position {
     // A caret can sit inside a character only through a bug elsewhere; snapping

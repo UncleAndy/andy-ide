@@ -969,7 +969,7 @@ fn keys_section(ui: &mut egui::Ui) {
     ui.add_space(4.0);
     egui::Grid::new("settings_keys")
         .num_columns(3)
-        .spacing([18.0, 4.0])
+        .spacing([18.0, 2.0])
         .striped(true)
         .show(ui, |ui| {
             for (shortcut, command) in crate::app::KEYS {

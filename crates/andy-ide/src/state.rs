@@ -367,6 +367,8 @@ pub struct AppState {
     /// The blame of the active file, once asked for (`Ctrl+Shift+B`).
     pub blame: Option<BlameView>,
     pub rename: crate::ui::rename::Rename,
+    /// The fixes a server offered at the caret, waiting for a choice.
+    pub fixes: crate::ui::fix::FixList,
     /// The terminal tab: a shell on a pseudo-terminal.
     pub terminal: crate::ui::terminal::Terminal,
     /// The two-pane file manager panel.
@@ -511,6 +513,7 @@ impl AppState {
             editor_drawn: false,
             blame: None,
             rename: crate::ui::rename::Rename::new(),
+            fixes: crate::ui::fix::FixList::new(),
             terminal: crate::ui::terminal::Terminal::new(),
             files: crate::ui::files::Files::new(),
             git: crate::git::GitState::default(),
@@ -1520,6 +1523,89 @@ impl AppState {
             .filter(|(start, end)| end > start)
             .collect();
         buffer.occurrences = ranges;
+    }
+
+    /// Asks the server to put the active file in its preferred shape, and
+    /// applies the answer when it arrives.
+    pub fn format_active(&mut self) {
+        let Some(buffer) = self.active_buffer() else {
+            self.status = "no file to format".to_owned();
+            return;
+        };
+        let path = buffer.path.clone();
+        if !self.start_server_for(&path) {
+            self.status = format!("no language server for {}", display_name(&path));
+            return;
+        }
+        self.status = format!("formatting {}", display_name(&path));
+        if let Some(lsp) = &self.lsp {
+            lsp.send(crate::lsp::Job::Format { path });
+        }
+    }
+
+    /// Asks the server what it can fix at the caret, and shows the answer as a
+    /// list. Nothing is rewritten until a fix is chosen.
+    pub fn quick_fix(&mut self) {
+        let Some(buffer) = self.active_buffer() else {
+            self.status = "no file to fix".to_owned();
+            return;
+        };
+        let path = buffer.path.clone();
+        let position = ide_lsp::byte_to_position(buffer.text(), buffer.caret_byte());
+        if !self.start_server_for(&path) {
+            self.status = format!("no language server for {}", display_name(&path));
+            return;
+        }
+        self.status = format!("looking for fixes in {}", display_name(&path));
+        if let Some(lsp) = &self.lsp {
+            lsp.send(crate::lsp::Job::CodeActions { path, position });
+        }
+    }
+
+    /// Applies the fix the user picked from the list.
+    pub fn apply_fix(&mut self, index: usize) {
+        let Some(fix) = self.fixes.actions.get(index).cloned() else {
+            return;
+        };
+        self.fixes.close();
+        for (path, edits) in &fix.edits {
+            if !self.apply_server_edits(path, edits) && !self.write_server_edits(path, edits) {
+                self.status = format!("could not apply fix to {}", display_name(path));
+                return;
+            }
+        }
+        self.status = format!("applied: {}", fix.title);
+    }
+
+    /// Applies edits to a buffer that is open, turning the protocol's
+    /// positions into char ranges of the text as it is now.
+    fn apply_server_edits(&mut self, path: &Path, edits: &[lsp_types::TextEdit]) -> bool {
+        let Some(buffer) = self.buffers.values_mut().find(|buffer| buffer.path == *path) else {
+            return false;
+        };
+        let text = buffer.text().to_owned();
+        let mut converted: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
+        for edit in edits {
+            let start = ide_lsp::position_to_char(&text, edit.range.start);
+            let end = ide_lsp::position_to_char(&text, edit.range.end);
+            if start > end || end > text.chars().count() {
+                return false;
+            }
+            converted.push((start, end, edit.new_text.clone()));
+        }
+        buffer.apply_edits(&converted);
+        true
+    }
+
+    /// Applies edits to a file that is not open, writing the result back.
+    fn write_server_edits(&self, path: &Path, edits: &[lsp_types::TextEdit]) -> bool {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        let Some(formatted) = crate::lsp::apply_text_edits(&text, edits) else {
+            return false;
+        };
+        ide_core::fs::write_atomic(path, formatted.as_bytes()).is_ok()
     }
 
     /// Opens the rename field for the word under the caret.
@@ -3089,6 +3175,24 @@ impl AppState {
             }
             crate::lsp::Outcome::Rename { new_name, changes } => {
                 self.preview_rename(changes, &new_name)
+            }
+            crate::lsp::Outcome::Formatted { path, edits } => {
+                if edits.is_empty() {
+                    self.status = format!("{} is already formatted", display_name(&path));
+                    return;
+                }
+                if self.apply_server_edits(&path, &edits) {
+                    self.status = format!("formatted {}", display_name(&path));
+                } else {
+                    self.status = format!("could not format {}", display_name(&path));
+                }
+            }
+            crate::lsp::Outcome::CodeActions { path, actions, .. } => {
+                if actions.is_empty() {
+                    self.status = format!("no fixes for {}", display_name(&path));
+                    return;
+                }
+                self.fixes.present(actions);
             }
             crate::lsp::Outcome::NoDefinition { from } => {
                 self.status = format!("no definition for the symbol in {}", display_name(&from));

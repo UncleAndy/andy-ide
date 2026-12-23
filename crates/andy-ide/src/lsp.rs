@@ -88,6 +88,15 @@ pub enum Job {
         position: Position,
         new_name: String,
     },
+    /// The edits that put one file in the server's preferred shape.
+    Format {
+        path: PathBuf,
+    },
+    /// The fixes the server offers at `position`.
+    CodeActions {
+        path: PathBuf,
+        position: Position,
+    },
     /// The outline of one file.
     Symbols {
         path: PathBuf,
@@ -165,6 +174,16 @@ pub enum Outcome {
     Rename {
         new_name: String,
         changes: crate::lsp::RenameChanges,
+    },
+    /// The edits that put one file in the server's preferred shape.
+    Formatted {
+        path: PathBuf,
+        edits: Vec<lsp_types::TextEdit>,
+    },
+    /// The fixes the server offers at a position, each with the edits it would make.
+    CodeActions {
+        path: PathBuf,
+        actions: Vec<Fix>,
     },
     /// The outline of one file, as the server nested it.
     Symbols {
@@ -309,6 +328,93 @@ fn marked_string_text(marked: &lsp_types::MarkedString) -> String {
             format!("```{}\n{}\n```", code.language, code.value)
         }
     }
+}
+
+/// One fix the server offers: a title and the edits it would make, per file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fix {
+    pub title: String,
+    pub edits: Vec<(PathBuf, Vec<lsp_types::TextEdit>)>,
+}
+
+/// Turns a server's answer into the fixes the editor can apply: actions
+/// without an edit (a bare command) cannot be applied here and are dropped.
+pub fn fixes(actions: Vec<lsp_types::CodeAction>) -> Vec<Fix> {
+    actions
+        .into_iter()
+        .filter_map(|action| {
+            let edit = action.edit?;
+            Some(Fix {
+                title: action.title,
+                edits: edit_texts(&edit),
+            })
+        })
+        .collect()
+}
+
+/// The edits of a workspace edit, per file, whichever shape the server chose.
+///
+/// The same two shapes `rename_changes` reads, but keeping the new text of
+/// each edit instead of only its range.
+pub fn edit_texts(edit: &lsp_types::WorkspaceEdit) -> Vec<(PathBuf, Vec<lsp_types::TextEdit>)> {
+    let mut per_file: Vec<(PathBuf, Vec<lsp_types::TextEdit>)> = Vec::new();
+    let mut add = |uri: &lsp_types::Uri, edits: &[lsp_types::TextEdit]| {
+        let Some(path) = ide_lsp::uri_to_path(uri) else {
+            return;
+        };
+        match per_file.iter_mut().find(|(file, _)| *file == path) {
+            Some((_, found)) => found.extend(edits.iter().cloned()),
+            None => per_file.push((path, edits.to_vec())),
+        }
+    };
+    if let Some(changes) = &edit.changes {
+        for (uri, edits) in changes {
+            add(uri, edits);
+        }
+    }
+    match &edit.document_changes {
+        Some(lsp_types::DocumentChanges::Edits(edits)) => {
+            for edit in edits {
+                add_text_document_edit(&mut add, edit);
+            }
+        }
+        Some(lsp_types::DocumentChanges::Operations(operations)) => {
+            for operation in operations {
+                if let lsp_types::DocumentChangeOperation::Edit(edit) = operation {
+                    add_text_document_edit(&mut add, edit);
+                }
+            }
+        }
+        None => {}
+    }
+    per_file
+}
+
+/// Applies text edits to `text`, from the last one backwards so earlier
+/// positions stay true. `None` when an edit points outside the text or at a
+/// position that is not a character boundary: applying half of an answer
+/// would leave the file worse than the answer.
+pub fn apply_text_edits(text: &str, edits: &[lsp_types::TextEdit]) -> Option<String> {
+    let mut spans: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .map(|edit| {
+            let start = ide_lsp::position_to_byte(text, edit.range.start);
+            let end = ide_lsp::position_to_byte(text, edit.range.end);
+            (start, end, edit.new_text.as_str())
+        })
+        .collect();
+    if spans.iter().any(|(start, end, _)| *start > *end || *end > text.len()) {
+        return None;
+    }
+    spans.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = text.to_owned();
+    for (start, end, replacement) in spans {
+        if !out.is_char_boundary(start) || !out.is_char_boundary(end) {
+            return None;
+        }
+        out.replace_range(start..end, replacement);
+    }
+    Some(out)
 }
 
 /// One diagnostic as the panel shows it.
@@ -834,6 +940,17 @@ fn apply(
                 failed,
             })
         }
+        Job::Format { path } => Some(match session.formatting(&path) {
+            Ok(edits) => Outcome::Formatted { path, edits },
+            Err(error) => Outcome::Failed(format!("{error:#}")),
+        }),
+        Job::CodeActions { path, position } => Some(match session.code_actions(&path, position) {
+            Ok(actions) => Outcome::CodeActions {
+                path,
+                actions: fixes(actions),
+            },
+            Err(error) => Outcome::Failed(format!("{error:#}")),
+        }),
         Job::WorkspaceSymbols { query } => Some(match session.workspace_symbols(&query) {
             Ok(symbols) => Outcome::WorkspaceSymbols { query, symbols },
             Err(error) => Outcome::Failed(format!("{error:#}")),
@@ -1276,5 +1393,84 @@ mod leaving {
             }
         }
         found
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::str::FromStr;
+    use lsp_types::{DocumentChanges, TextDocumentEdit, WorkspaceEdit};
+
+    fn make_edit(start_line: u32, start_char: u32, end_line: u32, end_char: u32, text: &str) -> lsp_types::TextEdit {
+        lsp_types::TextEdit {
+            range: lsp_types::Range {
+                start: lsp_types::Position { line: start_line, character: start_char },
+                end: lsp_types::Position { line: end_line, character: end_char },
+            },
+            new_text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn apply_text_edits_goes_backwards_and_rejects_out_of_range() {
+        let text = "fn main() {\n    println!(\"hi\");\n}\n";
+        let edits = vec![
+            make_edit(0, 0, 0, 0, "// formatted\n"),
+            make_edit(1, 4, 1, 4, "  "),
+        ];
+        assert_eq!(
+            apply_text_edits(text, &edits).as_deref(),
+            Some("// formatted\nfn main() {\n      println!(\"hi\");\n}\n")
+        );
+        // A position past the end clamps to the end of the text, as position_to_byte does.
+        assert_eq!(apply_text_edits(text, &[make_edit(9, 0, 9, 0, "x")]).as_deref(), Some("fn main() {\n    println!(\"hi\");\n}\nx"));
+        assert_eq!(apply_text_edits(text, &[make_edit(1, 4, 1, 2, "x")]), None);
+    }
+
+    #[test]
+    fn edit_texts_reads_changes_and_document_changes() {
+        let uri = lsp_types::Uri::from_str("file:///tmp/a.rs").unwrap();
+        let edit = WorkspaceEdit {
+            changes: Some(HashMap::from([(uri.clone(), vec![make_edit(0, 0, 0, 0, "x")])])),
+            ..Default::default()
+        };
+        let per_file = edit_texts(&edit);
+        assert_eq!(per_file.len(), 1);
+        assert_eq!(per_file[0].0, PathBuf::from("/tmp/a.rs"));
+        assert_eq!(per_file[0].1.len(), 1);
+
+        let document_changes = WorkspaceEdit {
+            document_changes: Some(DocumentChanges::Edits(vec![TextDocumentEdit {
+                text_document: lsp_types::OptionalVersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version: None,
+                },
+                edits: vec![lsp_types::OneOf::Left(make_edit(1, 1, 1, 2, "y"))],
+            }])),
+            ..Default::default()
+        };
+        let per_file = edit_texts(&document_changes);
+        assert_eq!(per_file.len(), 1);
+        assert_eq!(per_file[0].1[0].new_text, "y");
+    }
+
+    #[test]
+    fn fixes_keep_only_actions_with_an_edit() {
+        let actions = vec![
+            lsp_types::CodeAction {
+                title: "Add import".to_owned(),
+                edit: Some(WorkspaceEdit::default()),
+                ..Default::default()
+            },
+            lsp_types::CodeAction {
+                title: "No edit".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let found = fixes(actions);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Add import");
     }
 }

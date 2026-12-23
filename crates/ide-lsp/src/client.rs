@@ -685,6 +685,45 @@ impl LspSession {
         Ok(serde_json::from_value(result).ok().flatten())
     }
 
+    /// The edits that put the file in the server's preferred shape.
+    ///
+    /// `textDocument/formatting` answers with a list of text edits, or with
+    /// `null` when the file needs nothing. The edits are positions of the
+    /// protocol, and the caller turns them into text of the document it holds.
+    pub fn formatting(&mut self, path: &Path) -> Result<Vec<lsp_types::TextEdit>> {
+        let uri = self.uri(path)?;
+        let params = json!({
+            "textDocument": TextDocumentIdentifier { uri },
+            "options": { "tabSize": 4, "insertSpaces": true },
+        });
+        let result = self
+            .process
+            .request("textDocument/formatting", Some(params))?;
+        Ok(formatting_edits(result))
+    }
+
+    /// The fixes the server offers at `position`: quick fixes and assists.
+    ///
+    /// The range is the caret itself. Actions that only run a command are
+    /// dropped: the editor applies text edits, and a command is a request of
+    /// its own that nothing here can answer yet.
+    pub fn code_actions(
+        &mut self,
+        path: &Path,
+        position: Position,
+    ) -> Result<Vec<lsp_types::CodeAction>> {
+        let uri = self.uri(path)?;
+        let params = json!({
+            "textDocument": TextDocumentIdentifier { uri },
+            "range": { "start": position, "end": position },
+            "context": { "diagnostics": [] },
+        });
+        let result = self
+            .process
+            .request("textDocument/codeAction", Some(params))?;
+        Ok(code_actions(result))
+    }
+
     /// Every place the symbol at `position` is used in this file.
     ///
     /// A server may answer `null` instead of an empty list, so both are one.
@@ -790,6 +829,32 @@ fn completion_items(result: Value) -> Vec<lsp_types::CompletionItem> {
     }
     let items = result.get("items").cloned().unwrap_or(result);
     serde_json::from_value(items).unwrap_or_default()
+}
+
+/// `textDocument/formatting` answers with a list of text edits, or with `null`
+/// when the file needs nothing. Anything else is empty rather than a crash.
+fn formatting_edits(result: Value) -> Vec<lsp_types::TextEdit> {
+    if result.is_null() {
+        return Vec::new();
+    }
+    serde_json::from_value(result).unwrap_or_default()
+}
+
+/// `textDocument/codeAction` answers with actions and bare commands. Only
+/// actions carrying an edit survive: the editor can apply an edit, and a
+/// command is a request of its own that nothing here can answer yet.
+fn code_actions(result: Value) -> Vec<lsp_types::CodeAction> {
+    let items: Vec<lsp_types::CodeActionOrCommand> =
+        serde_json::from_value(result).unwrap_or_default();
+    items
+        .into_iter()
+        .filter_map(|item| match item {
+            lsp_types::CodeActionOrCommand::CodeAction(action) if action.edit.is_some() => {
+                Some(action)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// `textDocument/definition` may answer with one location, a list, or links.
@@ -915,5 +980,35 @@ mod completion_tests {
         assert!(completion_items(Value::Null).is_empty());
         // And an answer of another shape is empty rather than a crash.
         assert!(completion_items(json!({"unexpected": true})).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod formatting_tests {
+    use super::*;
+
+    #[test]
+    fn formatting_edits_read_a_list_and_null() {
+        let edits = formatting_edits(json!([{
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 1, "character": 0 } },
+            "newText": "fn main() {\n"
+        }]));
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].new_text, "fn main() {\n");
+        assert!(formatting_edits(Value::Null).is_empty());
+        assert!(formatting_edits(json!({ "unexpected": true })).is_empty());
+    }
+
+    #[test]
+    fn code_actions_keep_only_actions_with_an_edit() {
+        let result = json!([
+            { "title": "Add missing import", "edit": { "changes": {} } },
+            { "title": "Run command", "command": { "title": "Run", "command": "run" } },
+            { "title": "No edit yet" }
+        ]);
+        let actions = code_actions(result);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].title, "Add missing import");
+        assert!(code_actions(Value::Null).is_empty());
     }
 }

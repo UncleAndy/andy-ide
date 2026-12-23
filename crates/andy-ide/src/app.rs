@@ -609,6 +609,9 @@ impl App {
             }
         }
         crate::ui::settings::show(ui.ctx(), &mut self.state, &mut self.dock);
+        if let Some(index) = self.state.fixes.show(ui.ctx()) {
+            self.state.apply_fix(index);
+        }
         match self.state.rename.show(ui.ctx()) {
             crate::ui::rename::Reply::Submit => self.state.submit_rename(),
             crate::ui::rename::Reply::Apply => self.state.apply_rename(),
@@ -826,6 +829,8 @@ pub(crate) enum Command {
     Implementations,
     IncomingCalls,
     Rename,
+    Format,
+    QuickFix,
     Blame,
     Terminal,
     Git,
@@ -900,6 +905,12 @@ impl Command {
             Command::Rename => {
                 state.begin_rename();
             }
+            Command::Format => {
+                state.format_active();
+            }
+            Command::QuickFix => {
+                state.quick_fix();
+            }
             Command::Settings => {
                 state.settings.open_at(None);
             }
@@ -953,6 +964,8 @@ impl Command {
             Command::Implementations => "Implementations",
             Command::IncomingCalls => "Callers",
             Command::Rename => "Rename",
+            Command::Format => "Format document",
+            Command::QuickFix => "Quick fix",
             Command::Blame => "Blame",
             Command::Terminal => "Show Terminal",
             Command::Git => "Show Git",
@@ -986,6 +999,8 @@ impl Command {
             Command::Implementations => "implementations",
             Command::IncomingCalls => "the callers",
             Command::Rename => "rename",
+            Command::Format => "format",
+            Command::QuickFix => "the quick fix",
             Command::Blame => "blame",
             Command::Terminal => "the terminal",
             Command::Git => "the git panel",
@@ -1055,6 +1070,19 @@ pub(crate) const KEYS: &[(KeyboardShortcut, Command)] = &[
     (
         KeyboardShortcut::new(Modifiers::SHIFT, Key::F6),
         Command::Rename,
+    ),
+    // Ctrl+Alt+L formats the file as IntelliJ does, and Ctrl+. asks for the
+    // fix as VS Code does.
+    (
+        KeyboardShortcut::new(
+            Modifiers::CTRL.plus(Modifiers::ALT),
+            Key::L,
+        ),
+        Command::Format,
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::CTRL, Key::Period),
+        Command::QuickFix,
     ),
     // Ctrl+Shift+V would paste: the window layer treats any Ctrl+V as a paste, whatever else is
     // held down, so the preview keeps Ctrl+Shift+M.
@@ -1431,6 +1459,8 @@ fn menu_bar(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>) 
             menu_command(ui, "Previous match", Command::PreviousMatch, state, dock);
             ui.separator();
             menu_command(ui, "Rename symbol", Command::Rename, state, dock);
+            menu_command(ui, "Format document", Command::Format, state, dock);
+            menu_command(ui, "Quick fix", Command::QuickFix, state, dock);
         });
 
         // What is left is about the window and the file in front of it. The switches of the project —

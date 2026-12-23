@@ -323,6 +323,20 @@ impl EditorBuffer {
         self.refresh();
     }
 
+    /// Applies server edits, given as char ranges into the text as it is now.
+    ///
+    /// Last first, so each range still names the text it was measured in,
+    /// and one history step per edit, so an undo takes a fix back piece by
+    /// piece rather than all at once.
+    pub fn apply_edits(&mut self, edits: &[(usize, usize, String)]) {
+        let mut edits: Vec<&(usize, usize, String)> = edits.iter().collect();
+        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        for (start, end, replacement) in edits {
+            self.doc.replace_range(*start..*end, replacement);
+        }
+        self.refresh();
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
