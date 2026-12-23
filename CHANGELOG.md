@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] — 2026-12-22
+
+A small release: the active dock tab — Terminal, Files, Git and the rest — gets a strong, underlined title, and the language-server client reports a server that left before answering as the server that is gone, not as a broken pipe.
+
+### Panels
+
+- The active dock tab is worked out from the focused leaf and drawn with a strong, underlined title; the other tabs keep their plain one. `egui_stack` offers no bold or underlined tab style, so the viewer returns the rich text for the active tab alone.
+
+### Language servers
+
+- A write that fails with `Broken pipe` now asks the child itself with `try_wait` in the request and notification sends, so a server that leaves before answering is named `the server is gone` instead of `cannot send initialize: Broken pipe`.
+
 ## [0.7.1] — 2026-12-22
 
 A feature release: the Git panel keeps several repositories of one project in their own tabs and every button of a repository's page acts on that repository, the tabs inside the panels are drawn as tabs, the Files preview shows SVG files, the folder dialog's rows span its width, and the agent can ask the window which project is in front.
