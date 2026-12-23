@@ -4,17 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.7.2] — 2026-12-22
+## [0.7.3] — 2026-12-23
 
-A small release: the active dock tab — Terminal, Files, Git and the rest — gets a strong, underlined title, and the language-server client reports a server that left before answering as the server that is gone, not as a broken pipe.
+A feature release: the editor gets language-server quick fixes with a lightbulb on every problem line, Clippy lints in Problems, its own fixes for duplicate and unused items; the Agent panel expands tool calls to show the command and its result; the active dock tab stands out; and a dead language server is reported as gone.
 
-### Panels
+### Editor and language servers
 
-- The active dock tab is worked out from the focused leaf and drawn with a strong, underlined title; the other tabs keep their plain one. `egui_stack` offers no bold or underlined tab style, so the viewer returns the rich text for the active tab alone.
+- `Ctrl+Alt+L` formats the active file through the server and `Ctrl+.` lists its fixes at the caret; the chosen fix is applied to the open buffer, other files are written atomically, and the file is saved so Problems refreshes.
+- A lightbulb stands in a narrow marks column between the line numbers and the text on every line that has a fix; the column has its own palette colour in all editor themes, and the bulb is yellow and bold. Offsets keep bulbs on their code through edits and formatting, cached fixes make a click instant, empty probes are retried, and probes repeat when the server reports its index ready.
+- The client advertises `codeActionLiteralSupport`, sends the document version inside `textDocument` on `didChange`, and sends `didSave`; Problems refreshes after fixes and saves and drops the fixed lines at once.
+- Clippy runs for the server's check when the toolchain has it, so `bool_comparison` and other Clippy lints reach Problems with their fixes.
+- Editor-owned fixes: `E0428` duplicates offer removal of the duplicate or previous definition; `dead_code`, `unused_imports` and `unused_variables` offer `#[allow(...)]` or removal of the unused item, import or variable.
+- Gutter hover no longer opens a symbol hover card over the quick-fix list.
+- A warm server that answers empty before its index is in no longer has that answer taken as final.
 
-### Language servers
+### Agent
 
-- A write that fails with `Broken pipe` now asks the child itself with `try_wait` in the request and notification sends, so a server that leaves before answering is named `the server is gone` instead of `cannot send initialize: Broken pipe`.
+- Tool-call rows expand in place to show the full command, input, content blocks and output, with elapsed time while running; the detail spans the panel, is filled from the theme, and uses `command:` and `terminal result:` headings.
+
+### Interface and CI
+
+- The active dock tab is drawn with a strong, underlined title; a `Broken pipe` on the server's stdin reports the server as gone; the terminal result heading gets a blank line before it.
+- The CI gates run on every push and pull request; `lsp-demo.rs` is kept out of Cargo targets.
+
+### Tests
+
+- New unit and GUI checks cover quick fixes, the marks column and themes, the bulb lifecycle, Clippy diagnostics, formatting, save-and-refresh, duplicate/unused fixes and expanded tool-call details.
 
 ## [0.7.1] — 2026-12-22
 

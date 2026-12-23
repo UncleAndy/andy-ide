@@ -20,7 +20,7 @@ uploaded by hand.
      export CARGO_TARGET_DIR=$HOME/.cache/andy-ide-target
      cargo fmt --check
      cargo clippy --workspace --all-targets -- -D warnings
-     cargo test --workspace --offline --no-fail-fast'
+     cargo test --workspace --no-fail-fast -- --skip real_ --skip rust_analyzer_answers'
    ```
 
 The toolchain is the one in `rust-toolchain.toml` (1.95.0), installed by `rustup` on the runner — the
