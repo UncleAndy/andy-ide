@@ -19,9 +19,11 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
+#[cfg(test)]
+use agent_client_protocol::schema::v1::Content;
 use agent_client_protocol::schema::v1::{
     AvailableCommand, AvailableCommandInput, CancelNotification, ClientSessionCapabilities,
-    CompactionCapabilities, CompactionStatus as WireCompactionStatus, Content, ContentBlock,
+    CompactionCapabilities, CompactionStatus as WireCompactionStatus, ContentBlock,
     CreateElicitationRequest, CreateElicitationResponse, CreateTerminalRequest,
     ElicitationAcceptAction, ElicitationAction, ElicitationContentValue, ElicitationMode,
     ErrorCode, Implementation, InitializeRequest, KillTerminalRequest, ListSessionsRequest,
