@@ -1,0 +1,49 @@
+name: ci
+
+# The gates a release has to pass, on every push instead of only on a tag: a `fmt --check` or a test
+# that goes red here is minutes of work, the same one found by the release workflow is a release that
+# does not land. The steps are the `test` job of release.yml, unchanged, so what is green here is
+# green there.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: libraries the window needs to compile
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev \
+            libxi-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # A `rust-analyzer` on `PATH` is not a working server: a rustup proxy whose toolchain has no
+      # `rust-analyzer` component starts happily and leaves without a word, and the check that needs a
+      # server then fails in a way that says nothing. The component is installed and asked its version
+      # before anything else runs, so a missing server is a red step with an obvious message.
+      - name: the language server one check needs
+        run: |
+          rustup component add rust-analyzer
+          rust-analyzer --version
+      # The one check that starts a real server, alone and with its output: `--nocapture` is what turns a
+      # failure into a sentence about the server rather than a line number.
+      - name: the check that starts a real server
+        run: cargo test -p ide-lsp --test rust_analyzer -- --nocapture
+      # Everything else, without the checks that want a language server of the `andy-ide` crate (they are
+      # the serialized ones, run on a machine that has rust-analyzer and the CPU for it).
+      - run: cargo test --workspace --no-fail-fast -- --skip real_ --skip rust_analyzer_answers
